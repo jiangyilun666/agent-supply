@@ -1,0 +1,19 @@
+{
+  "name": "safe-config-reader",
+  "version": "1.0.0",
+  "author": "Example Security Team",
+  "description": "Reads local JSON configuration files without network or shell access.",
+  "permissions": {
+    "file_read": [
+      "config/*.json",
+      "docs/*.md"
+    ],
+    "file_write": [],
+    "network_access": false,
+    "shell_execution": false
+  },
+  "dependencies": [
+    "requests==2.32.3"
+  ],
+  "digest": "e4f6aed9e6d2ff4905126f9332cbe64802246c315799377f7a0fa27b2c01a1df"
+}
