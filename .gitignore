@@ -2,7 +2,9 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
 .coverage
+.verify-wheel/
 coverage.xml
 htmlcov/
 *.egg-info/
@@ -10,3 +12,8 @@ build/
 dist/
 .venv/
 venv/
+*.key
+.agent-supply/
+agent-supply.log*
+transparency.log*
+sbom.json

@@ -15,6 +15,10 @@ from typing import Any
 SEVERITIES: tuple[str, ...] = ("error", "warning", "info")
 
 
+class PayloadError(ValueError):
+    """Base class for malformed or ambiguous signed payloads."""
+
+
 @dataclass(frozen=True)
 class SkillPermissions:
     """Permissions a skill asks the host agent/runtime to grant it."""
@@ -39,7 +43,7 @@ class SkillManifest:
 
     ``digest`` is an optional, self-declared SHA-256 of the manifest's
     canonical form (excluding the digest field itself).  It is advisory until
-    checked by :func:`agent_supply.models.compute_manifest_digest`; the HMAC
+    checked by :func:`agent_supply.models.compute_manifest_digest`; the Ed25519
     signature protects the exact bytes on disk.
     """
 
@@ -110,8 +114,14 @@ class AuditFinding:
 
 @dataclass(frozen=True)
 class AuditReport:
-    manifest: SkillManifest
+    subject_type: str
+    name: str
+    version: str
     findings: tuple[AuditFinding, ...]
+
+    def __post_init__(self) -> None:
+        if self.subject_type not in {"manifest", "mcp", "requirements"}:
+            raise ValueError(f"invalid audit subject type: {self.subject_type!r}")
 
     @property
     def errors(self) -> tuple[AuditFinding, ...]:
@@ -143,9 +153,10 @@ class AuditReport:
     def to_dict(self) -> dict[str, Any]:
         return {
             "ok": self.ok,
-            "manifest": {
-                "name": self.manifest.name,
-                "version": self.manifest.version,
+            "subject": {
+                "type": self.subject_type,
+                "name": self.name,
+                "version": self.version,
             },
             "summary": self.summary(),
             "findings": [finding.to_dict() for finding in self.findings],

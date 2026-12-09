@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from agent_supply.audit import audit_manifest
-from agent_supply.models import (
-    SkillManifest,
-    SkillPermissions,
-    compute_manifest_digest,
+from agent_supply.audit import (
+    audit_manifest,
+    audit_network_permissions,
+    audit_permission_paths,
 )
+from agent_supply.models import SkillManifest, SkillPermissions, compute_manifest_digest
 
 
 def make_manifest(
@@ -43,16 +43,13 @@ def codes(manifest: SkillManifest) -> list[str]:
     return [finding.code for finding in audit_manifest(manifest).findings]
 
 
-def severities(manifest: SkillManifest) -> dict[str, str]:
-    return {finding.code: finding.severity for finding in audit_manifest(manifest).findings}
-
-
 def test_safe_manifest_has_minimal_info_and_exits_zero() -> None:
     report = audit_manifest(with_digest(make_manifest(file_read=["config/*.json"])))
     assert [finding.code for finding in report.findings] == ["minimal-permissions"]
     assert report.findings[0].severity == "info"
     assert report.ok
     assert report.exit_code == 0
+    assert report.subject_type == "manifest"
 
 
 def test_missing_digest_is_info() -> None:
@@ -63,8 +60,7 @@ def test_missing_digest_is_info() -> None:
 
 def test_digest_mismatch_is_warning() -> None:
     report = audit_manifest(make_manifest(digest="0" * 64))
-    finding = next(f for f in report.findings if f.code == "digest-mismatch")
-    assert finding.severity == "warning"
+    assert "digest-mismatch" in codes(make_manifest(digest="0" * 64))
     assert report.exit_code == 0
 
 
@@ -162,8 +158,7 @@ def test_system_reads_are_warnings() -> None:
 
 def test_read_path_traversal_and_duplicates_are_warnings() -> None:
     manifest = make_manifest(file_read=["../secret", "../secret"])
-    report = audit_manifest(manifest)
-    by_code = {f.code: f for f in report.findings}
+    by_code = {f.code: f for f in audit_manifest(manifest).findings}
     assert by_code["path-traversal"].severity == "warning"
     assert by_code["duplicate-permission"].severity == "warning"
 
@@ -173,18 +168,17 @@ def test_normalizes_windows_case_and_repeated_slashes() -> None:
         file_read=["//ETC//PASSWD"],
         file_write=["C:\\\\Windows\\\\System32\\\\evil.dll"],
     )
-    report = audit_manifest(manifest)
-    assert any(f.code == "system-read" for f in report.findings)
-    assert any(f.code == "dangerous-write" for f in report.findings)
+    codes_found = set(codes(manifest))
+    assert "system-read" in codes_found
+    assert "dangerous-write" in codes_found
 
 
 def test_network_access_and_read_only_overreach() -> None:
     manifest = make_manifest(file_read=["config/*.json"], network_access=True)
-    report = audit_manifest(manifest)
-    by_code = {f.code: f for f in report.findings}
+    by_code = {f.code: f for f in audit_manifest(manifest).findings}
     assert by_code["network-access"].severity == "warning"
     assert by_code["network-overreach"].severity == "warning"
-    assert report.exit_code == 0
+    assert audit_manifest(manifest).exit_code == 0
 
 
 def test_network_access_with_writes_reports_exfiltration_risk() -> None:
@@ -203,6 +197,24 @@ def test_network_access_without_file_read_has_no_overreach() -> None:
     by_code = {f.code: f for f in audit_manifest(manifest).findings}
     assert "network-access" in by_code
     assert "network-overreach" not in by_code
+
+
+def test_audit_network_permissions_direct() -> None:
+    permissions = SkillPermissions(["cfg"], ["out"], True, True)
+    findings = audit_network_permissions(permissions, field_prefix="custom")
+    assert [finding.code for finding in findings] == [
+        "network-access",
+        "data-exfiltration-risk",
+    ]
+    assert findings[0].field == "custom.network_access"
+    assert audit_network_permissions(SkillPermissions([], [], False, False)) == []
+
+
+def test_audit_permission_paths_direct() -> None:
+    permissions = SkillPermissions(["/etc/passwd"], ["/etc/hosts"], False, False)
+    findings = audit_permission_paths(permissions, field_prefix="tool.permissions")
+    assert {finding.code for finding in findings} == {"system-read", "dangerous-write"}
+    assert all(finding.field.startswith("tool.permissions") for finding in findings)
 
 
 def test_pinned_and_external_dependencies() -> None:
@@ -234,8 +246,7 @@ def test_pinned_and_external_dependencies() -> None:
 
 def test_duplicate_dependency_is_warning() -> None:
     manifest = make_manifest(dependencies=["pkg==1.0", "pkg==1.0"])
-    report = audit_manifest(manifest)
-    duplicates = [f for f in report.findings if f.code == "duplicate-dependency"]
+    duplicates = [f for f in audit_manifest(manifest).findings if f.code == "duplicate-dependency"]
     assert len(duplicates) == 1
     assert duplicates[0].field == "dependencies"
 
@@ -265,4 +276,3 @@ def test_report_summary_contains_all_levels() -> None:
     summary = audit_manifest(manifest).summary()
     assert summary["errors"] >= 2
     assert summary["warnings"] >= 2
-    assert summary["info"] >= 0

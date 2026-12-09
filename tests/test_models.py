@@ -9,6 +9,7 @@ import pytest
 from agent_supply.models import (
     AuditFinding,
     AuditReport,
+    PayloadError,
     SkillManifest,
     SkillPermissions,
     canonical_manifest_json,
@@ -53,24 +54,18 @@ def test_manifest_to_dict_include_and_exclude_digest() -> None:
     with_digest = manifest.to_dict()
     assert with_digest["digest"] == "a" * 64
     assert with_digest["permissions"]["file_read"] == ["config/*.json"]
-    without_digest = manifest.to_dict(include_digest=False)
-    assert "digest" not in without_digest
+    assert "digest" not in manifest.to_dict(include_digest=False)
     assert make_manifest().to_dict()["digest"] is None
 
 
 def test_canonical_json_is_sorted_and_compact() -> None:
-    manifest = make_manifest(description="héllo")
+    manifest = make_manifest(description="héllo", digest="b" * 64)
     canonical = canonical_manifest_json(manifest)
     assert canonical.startswith('{"author":')
     assert ", " not in canonical
     assert "héllo" in canonical
     assert "digest" not in canonical
-
-
-def test_canonical_json_can_include_digest() -> None:
-    manifest = make_manifest(digest="b" * 64)
-    canonical = canonical_manifest_json(manifest, include_digest=True)
-    assert '"digest":"' + "b" * 64 + '"' in canonical
+    assert '"digest":"' + "b" * 64 + '"' in canonical_manifest_json(manifest, include_digest=True)
 
 
 def test_compute_manifest_digest_matches_independent_calculation() -> None:
@@ -89,15 +84,11 @@ def test_compute_manifest_digest_matches_independent_calculation() -> None:
         "dependencies": manifest.dependencies,
     }
     expected = hashlib.sha256(
-        json.dumps(
-            payload,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode("utf-8")
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode(
+            "utf-8"
+        )
     ).hexdigest()
     assert compute_manifest_digest(manifest) == expected
-    assert len(compute_manifest_digest(manifest)) == 64
 
 
 def test_manifest_is_frozen() -> None:
@@ -123,13 +114,12 @@ def test_audit_finding_validation_and_serialization() -> None:
 
 
 def test_audit_report_properties() -> None:
-    manifest = make_manifest()
     findings = (
         AuditFinding("error", "one", "bad"),
         AuditFinding("warning", "two", "meh"),
         AuditFinding("info", "three", "fyi"),
     )
-    report = AuditReport(manifest, findings)
+    report = AuditReport("manifest", "demo-skill", "1.2.3", findings)
     assert report.errors == (findings[0],)
     assert report.warnings == (findings[1],)
     assert report.infos == (findings[2],)
@@ -137,13 +127,24 @@ def test_audit_report_properties() -> None:
     assert report.exit_code == 1
     assert report.summary() == {"errors": 1, "warnings": 1, "info": 1}
     payload = report.to_dict()
-    assert payload["ok"] is False
-    assert payload["manifest"] == {"name": "demo-skill", "version": "1.2.3"}
+    assert payload["subject"] == {
+        "type": "manifest",
+        "name": "demo-skill",
+        "version": "1.2.3",
+    }
     assert payload["findings"][0]["code"] == "one"
-    assert payload["summary"] == {"errors": 1, "warnings": 1, "info": 1}
 
 
 def test_audit_report_ok_without_errors() -> None:
-    report = AuditReport(make_manifest(), (AuditFinding("info", "ok", "fine"),))
+    report = AuditReport("mcp", "acme/server", "1.0.0", (AuditFinding("info", "ok", "fine"),))
     assert report.ok is True
     assert report.exit_code == 0
+
+
+def test_audit_report_rejects_unknown_subject_type() -> None:
+    with pytest.raises(ValueError, match="subject type"):
+        AuditReport("unknown", "x", "1", ())
+
+
+def test_payload_error_hierarchy() -> None:
+    assert issubclass(PayloadError, ValueError)

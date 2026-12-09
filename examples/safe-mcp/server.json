@@ -1,0 +1,57 @@
+{
+  "$schema": "https://agent-supply.dev/schemas/mcp-server-v1.json",
+  "name": "acme/safe-ops",
+  "version": "1.0.0",
+  "description": "Read-only operations helper with constrained diagnostics.",
+  "tools": [
+    {
+      "name": "server_status",
+      "description": "Return a status string for an allowlisted component.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "component": {
+            "type": "string",
+            "enum": ["api", "db", "cache"]
+          }
+        },
+        "required": ["component"],
+        "additionalProperties": false
+      },
+      "permissions": {
+        "file_read": [],
+        "file_write": [],
+        "network_access": false,
+        "shell_execution": false,
+        "env_read": false
+      },
+      "x-mcp-annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "readsEnvironment": false
+      }
+    },
+    {
+      "name": "environment_info",
+      "description": "Reads one documented environment variable for diagnostics.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "enum": ["AGENT_MODE", "AGENT_REGION"]
+          }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+      },
+      "permissions": {
+        "env_read": true
+      },
+      "x-mcp-annotations": {
+        "readsEnvironment": true,
+        "justification": "Diagnostics only; the schema permits two documented variables."
+      }
+    }
+  ]
+}

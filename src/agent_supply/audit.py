@@ -9,10 +9,16 @@ skill at runtime.
 
 from __future__ import annotations
 
-import hmac
 import re
+import secrets
 
-from .models import AuditFinding, AuditReport, SkillManifest, compute_manifest_digest
+from .models import (
+    AuditFinding,
+    AuditReport,
+    SkillManifest,
+    SkillPermissions,
+    compute_manifest_digest,
+)
 
 _SEVERITY_ORDER = {"error": 0, "warning": 1, "info": 2}
 
@@ -155,9 +161,10 @@ def _duplicate_entries(values: list[str]) -> list[str]:
     return sorted(duplicates)
 
 
-def _audit_permission_paths(manifest: SkillManifest) -> list[AuditFinding]:
+def audit_permission_paths(
+    permissions: SkillPermissions, *, field_prefix: str = "permissions"
+) -> list[AuditFinding]:
     findings: list[AuditFinding] = []
-    permissions = manifest.permissions
 
     for field_name, paths, writing in (
         ("file_write", permissions.file_write, True),
@@ -166,7 +173,7 @@ def _audit_permission_paths(manifest: SkillManifest) -> list[AuditFinding]:
         seen: set[str] = set()
         for index, raw_path in enumerate(paths):
             path = _normalize_path(raw_path)
-            field = f"permissions.{field_name}[{index}]"
+            field = f"{field_prefix}.{field_name}[{index}]"
             if path in seen:
                 continue
             seen.add(path)
@@ -255,7 +262,7 @@ def _audit_permission_paths(manifest: SkillManifest) -> list[AuditFinding]:
                     "warning",
                     "duplicate-permission",
                     f"{field_name} repeats path(s): {', '.join(duplicates)}",
-                    f"permissions.{field_name}",
+                    f"{field_prefix}.{field_name}",
                 )
             )
     return findings
@@ -300,6 +307,41 @@ def _audit_dependencies(manifest: SkillManifest) -> list[AuditFinding]:
     return findings
 
 
+def audit_network_permissions(
+    permissions: SkillPermissions, *, field_prefix: str = "permissions"
+) -> list[AuditFinding]:
+    findings: list[AuditFinding] = []
+    if not permissions.network_access:
+        return findings
+    findings.append(
+        AuditFinding(
+            "warning",
+            "network-access",
+            "requests network access; enable it only when the skill truly needs it",
+            f"{field_prefix}.network_access",
+        )
+    )
+    if permissions.file_write:
+        findings.append(
+            AuditFinding(
+                "warning",
+                "data-exfiltration-risk",
+                "network access combined with file writes creates a data-exfiltration path",
+                field_prefix,
+            )
+        )
+    if permissions.file_read and not permissions.file_write and not permissions.shell_execution:
+        findings.append(
+            AuditFinding(
+                "warning",
+                "network-overreach",
+                "the skill looks read-only but still requests network access",
+                f"{field_prefix}.network_access",
+            )
+        )
+    return findings
+
+
 def audit_manifest(manifest: SkillManifest) -> AuditReport:
     """Audit a validated manifest and return a deterministic report."""
 
@@ -316,36 +358,8 @@ def audit_manifest(manifest: SkillManifest) -> AuditReport:
             )
         )
 
-    findings.extend(_audit_permission_paths(manifest))
-
-    if permissions.network_access:
-        findings.append(
-            AuditFinding(
-                "warning",
-                "network-access",
-                "requests network access; enable it only when the skill truly needs it",
-                "permissions.network_access",
-            )
-        )
-        if permissions.file_write:
-            findings.append(
-                AuditFinding(
-                    "warning",
-                    "data-exfiltration-risk",
-                    "network access combined with file writes creates a data-exfiltration path",
-                    "permissions",
-                )
-            )
-        if permissions.file_read and not permissions.file_write and not permissions.shell_execution:
-            findings.append(
-                AuditFinding(
-                    "warning",
-                    "network-overreach",
-                    "the skill looks read-only but still requests network access",
-                    "permissions.network_access",
-                )
-            )
-
+    findings.extend(audit_permission_paths(permissions))
+    findings.extend(audit_network_permissions(permissions))
     findings.extend(_audit_dependencies(manifest))
 
     actual_digest = compute_manifest_digest(manifest)
@@ -358,7 +372,7 @@ def audit_manifest(manifest: SkillManifest) -> AuditReport:
                 "digest",
             )
         )
-    elif not hmac.compare_digest(manifest.digest, actual_digest):
+    elif not secrets.compare_digest(manifest.digest, actual_digest):
         findings.append(
             AuditFinding(
                 "warning",
@@ -378,4 +392,9 @@ def audit_manifest(manifest: SkillManifest) -> AuditReport:
         )
 
     findings.sort(key=lambda item: (_SEVERITY_ORDER[item.severity], item.code, item.field))
-    return AuditReport(manifest=manifest, findings=tuple(findings))
+    return AuditReport(
+        subject_type="manifest",
+        name=manifest.name,
+        version=manifest.version,
+        findings=tuple(findings),
+    )

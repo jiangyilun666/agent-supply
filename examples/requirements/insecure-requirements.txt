@@ -1,0 +1,10 @@
+# Deliberately insecure requirements file for the agent-supply demo.
+# The public index makes the private-looking acme-* namespace vulnerable to
+# dependency confusion.
+--index-url https://pypi.org/simple
+
+acme-internal-billing>=1.0
+requests==2.32.3
+reqeusts==1.0.0
+flask>=3.0
+https://example.invalid/tool.whl#egg=agent-tool

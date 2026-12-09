@@ -7,6 +7,8 @@ from typing import Any
 
 import pytest
 
+from agent_supply.keys import KeyPairResult, write_keypair
+
 
 @pytest.fixture
 def manifest_dict() -> dict[str, Any]:
@@ -37,10 +39,55 @@ def manifest_factory(manifest_dict: dict[str, Any]):
 
 
 @pytest.fixture
-def manifest_writer(tmp_path: Path):
+def mcp_server_dict() -> dict[str, Any]:
+    return {
+        "$schema": "https://agent-supply.dev/schemas/mcp-server-v1.json",
+        "name": "acme/safe-ops",
+        "version": "1.0.0",
+        "description": "Safe MCP demo.",
+        "tools": [
+            {
+                "name": "status",
+                "description": "Return status for an allowlisted component.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"component": {"type": "string", "enum": ["api", "db"]}},
+                    "required": ["component"],
+                    "additionalProperties": False,
+                },
+                "permissions": {
+                    "file_read": [],
+                    "file_write": [],
+                    "network_access": False,
+                    "shell_execution": False,
+                    "env_read": False,
+                },
+                "x-mcp-annotations": {"readOnlyHint": True},
+            }
+        ],
+    }
+
+
+@pytest.fixture
+def requirements_text() -> str:
+    return "\n".join(
+        [
+            "# demo requirements",
+            "--index-url https://pypi.org/simple",
+            "acme-internal-billing>=1.0",
+            "requests==2.32.3",
+            "reqeusts==1.0.0",
+            "flask>=3.0",
+            "https://example.invalid/tool.whl#egg=agent-tool",
+        ]
+    )
+
+
+@pytest.fixture
+def payload_writer(tmp_path: Path):
     def write(
         data: dict[str, Any],
-        name: str = "manifest.json",
+        name: str = "payload.json",
         *,
         raw: bytes | None = None,
     ) -> Path:
@@ -52,3 +99,13 @@ def manifest_writer(tmp_path: Path):
         return path
 
     return write
+
+
+@pytest.fixture
+def keypair(tmp_path: Path) -> KeyPairResult:
+    return write_keypair(tmp_path / "keys" / "demo.key")
+
+
+@pytest.fixture
+def log_path(tmp_path: Path) -> Path:
+    return tmp_path / "transparency.log"

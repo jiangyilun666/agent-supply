@@ -5,12 +5,19 @@ from pathlib import Path
 
 import pytest
 
-from agent_supply.models import SkillManifest, compute_manifest_digest
+from agent_supply.mcp import McpServer
+from agent_supply.models import PayloadError, SkillManifest, compute_manifest_digest
 from agent_supply.parse import (
     ManifestError,
+    PayloadTypeError,
+    detect_payload_type,
     load_manifest,
+    load_payload,
     parse_manifest,
     parse_manifest_bytes,
+    parse_payload,
+    parse_payload_bytes,
+    payload_type_of,
 )
 
 
@@ -78,32 +85,32 @@ def test_format_detection_sniffing(manifest_dict) -> None:
 
 def test_explicit_yaml_format_on_json_fails(manifest_dict) -> None:
     raw = json.dumps(manifest_dict).encode()
-    with pytest.raises(ManifestError, match="invalid YAML"):
+    with pytest.raises(PayloadError, match="invalid YAML"):
         parse_manifest_bytes(raw, format="yaml")
 
 
 def test_unsupported_explicit_format() -> None:
-    with pytest.raises(ManifestError, match="unsupported manifest format"):
+    with pytest.raises(PayloadError, match="unsupported manifest format"):
         parse_manifest_bytes(b"{}", format="toml")
 
 
 def test_invalid_utf8() -> None:
-    with pytest.raises(ManifestError, match="not valid UTF-8"):
+    with pytest.raises(PayloadError, match="not valid UTF-8"):
         parse_manifest_bytes(b"\xff\xfe")
 
 
 def test_invalid_json_reports_location() -> None:
-    with pytest.raises(ManifestError, match="invalid JSON at line 1"):
+    with pytest.raises(PayloadError, match="invalid JSON at line 1"):
         parse_manifest_bytes(b'{"name": ', source="manifest.json")
 
 
 def test_duplicate_json_keys_rejected() -> None:
-    with pytest.raises(ManifestError, match="duplicate key"):
+    with pytest.raises(PayloadError, match="duplicate key"):
         parse_manifest_bytes(b'{"name": "x", "name": "y"}', source="manifest.json")
 
 
-def test_invalid_yaml_is_wrapped(manifest_dict) -> None:
-    with pytest.raises(ManifestError, match="invalid YAML"):
+def test_invalid_yaml_is_wrapped() -> None:
+    with pytest.raises(PayloadError, match="invalid YAML"):
         parse_manifest_bytes(b"name:\n\tbad: 1\n", source="manifest.yaml")
 
 
@@ -140,7 +147,7 @@ def test_load_manifest_format_override(tmp_path: Path, manifest_dict) -> None:
     path = tmp_path / "manifest.data"
     path.write_text(json.dumps(manifest_dict), encoding="utf-8")
     assert load_manifest(path, format="json").name == "safe-config-reader"
-    with pytest.raises(ManifestError, match="unsupported manifest format"):
+    with pytest.raises(PayloadError, match="unsupported manifest format"):
         load_manifest(path, format="xml")
 
 
@@ -283,3 +290,64 @@ def test_error_messages_include_source(manifest_dict) -> None:
     manifest_dict["name"] = ""
     with pytest.raises(ManifestError, match=r"unit-test\.json"):
         parse_manifest(manifest_dict, source="unit-test.json")
+
+
+def test_parse_mcp_payload_and_detection(mcp_server_dict) -> None:
+    raw = json.dumps(mcp_server_dict).encode()
+    payload = parse_payload_bytes(raw, source="server.json")
+    assert isinstance(payload, McpServer)
+    assert payload_type_of(payload) == "mcp"
+    assert detect_payload_type(mcp_server_dict) == "mcp"
+    assert detect_payload_type({}, payload_type="mcp") == "mcp"
+    assert detect_payload_type({}, payload_type="manifest") == "manifest"
+    with pytest.raises(PayloadTypeError, match="unsupported payload type"):
+        detect_payload_type({}, payload_type="other")
+
+
+def test_parse_payload_explicit_type(manifest_dict, mcp_server_dict) -> None:
+    assert isinstance(parse_payload(manifest_dict, payload_type="manifest"), SkillManifest)
+    with pytest.raises(PayloadError):
+        parse_payload(manifest_dict, payload_type="mcp")
+    with pytest.raises(PayloadError):
+        parse_payload(mcp_server_dict, payload_type="manifest")
+
+
+def test_ambiguous_payload_is_rejected(manifest_dict, mcp_server_dict) -> None:
+    ambiguous = dict(mcp_server_dict)
+    ambiguous["permissions"] = manifest_dict["permissions"]
+    ambiguous["dependencies"] = []
+    with pytest.raises(PayloadTypeError, match="ambiguous"):
+        detect_payload_type(ambiguous)
+    with pytest.raises(PayloadTypeError, match="ambiguous"):
+        parse_payload(ambiguous)
+
+
+def test_parse_mcp_yaml_and_load_payload(tmp_path: Path, mcp_server_dict) -> None:
+    yaml_text = f"""
+$schema: "{mcp_server_dict["$schema"]}"
+name: acme/safe-ops
+version: "1.0.0"
+description: Safe MCP demo.
+tools: []
+"""
+    path = tmp_path / "server.yaml"
+    path.write_text(yaml_text, encoding="utf-8")
+    payload = load_payload(path)
+    assert isinstance(payload, McpServer)
+    assert payload.tools == ()
+
+
+def test_load_payload_missing_and_invalid_type(tmp_path: Path) -> None:
+    with pytest.raises(PayloadError, match="cannot read payload"):
+        load_payload(tmp_path / "missing.json")
+    path = tmp_path / "payload.json"
+    path.write_text("{}", encoding="utf-8")
+    with pytest.raises(PayloadError):
+        load_payload(path, payload_type="other")
+
+
+def test_parse_payload_bytes_bom_and_duplicate_keys(mcp_server_dict) -> None:
+    raw = json.dumps(mcp_server_dict).encode()
+    assert isinstance(parse_payload_bytes(b"\xef\xbb\xbf" + raw, source="server.json"), McpServer)
+    with pytest.raises(PayloadError, match="duplicate key"):
+        parse_payload_bytes(b'{"a":1,"a":2}')

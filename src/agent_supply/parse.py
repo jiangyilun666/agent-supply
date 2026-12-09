@@ -1,4 +1,4 @@
-"""Manifest loading and strict schema validation."""
+"""Manifest/MCP loading, type detection, and strict schema validation."""
 
 from __future__ import annotations
 
@@ -8,7 +8,9 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from .models import SkillManifest, SkillPermissions
+from .mcp import McpParseError, McpServer, is_manifest_hint, is_mcp_hint, parse_mcp
+from .models import PayloadError, SkillManifest, SkillPermissions
+from .util import DuplicateKeyError, loads_strict
 from .yamlmini import YamlSubsetError, load_yaml
 
 _FORMAT_SUFFIXES = {".json": "json", ".yaml": "yaml", ".yml": "yaml"}
@@ -30,23 +32,16 @@ _PERMISSION_FIELDS = frozenset({"file_read", "file_write", "network_access", "sh
 _MAX_ITEMS = 256
 _MAX_PATH_LENGTH = 1024
 _MAX_DEPENDENCY_LENGTH = 512
+PAYLOAD_TYPES = frozenset({"manifest", "mcp"})
+Payload = SkillManifest | McpServer
 
 
-class ManifestError(ValueError):
+class ManifestError(PayloadError):
     """Raised when a manifest cannot be read or fails schema validation."""
 
 
-class _DuplicateKeyError(ValueError):
-    pass
-
-
-def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise _DuplicateKeyError(f"duplicate key: {key!r}")
-        result[key] = value
-    return result
+class PayloadTypeError(PayloadError):
+    """Raised when the payload type is unknown or ambiguous."""
 
 
 def parse_manifest(data: Any, *, source: str = "<memory>") -> SkillManifest:
@@ -204,41 +199,123 @@ def _detect_format(source: str, text: str) -> str:
     return "json" if text.lstrip().startswith("{") else "yaml"
 
 
-def parse_manifest_bytes(
-    raw: bytes, *, source: str = "<memory>", format: str | None = None
-) -> SkillManifest:
-    """Decode and parse a UTF-8 JSON or YAML manifest."""
-
+def _decode_document(raw: bytes, source: str, format: str | None) -> Any:
     if format is not None and format not in {"json", "yaml"}:
-        raise ManifestError(f"{source}: unsupported manifest format: {format}")
+        raise PayloadError(f"{source}: unsupported manifest format: {format}")
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
-        raise ManifestError(f"{source}: manifest is not valid UTF-8") from exc
+        raise PayloadError(f"{source}: payload is not valid UTF-8") from exc
     selected = format or _detect_format(source, text)
     if selected == "json":
         try:
-            document = json.loads(text, object_pairs_hook=_reject_duplicate_keys)
-        except _DuplicateKeyError as exc:
-            raise ManifestError(f"{source}: {exc}") from exc
+            return loads_strict(text)
+        except DuplicateKeyError as exc:
+            raise PayloadError(f"{source}: {exc}") from exc
         except json.JSONDecodeError as exc:
-            raise ManifestError(
+            raise PayloadError(
                 f"{source}: invalid JSON at line {exc.lineno}, column {exc.colno}: {exc.msg}"
             ) from exc
-    else:
-        try:
-            document = load_yaml(text)
-        except YamlSubsetError as exc:
-            raise ManifestError(f"{source}: invalid YAML: {exc}") from exc
+    try:
+        return load_yaml(text)
+    except YamlSubsetError as exc:
+        raise PayloadError(f"{source}: invalid YAML: {exc}") from exc
+
+
+def detect_payload_type(data: Any, *, payload_type: str | None = None) -> str:
+    """Determine whether a document is a skill manifest or an MCP descriptor."""
+
+    if payload_type is not None:
+        if payload_type not in PAYLOAD_TYPES:
+            raise PayloadTypeError(f"unsupported payload type: {payload_type}")
+        return payload_type
+    mcp = is_mcp_hint(data)
+    manifest = is_manifest_hint(data)
+    if mcp and manifest:
+        raise PayloadTypeError(
+            "ambiguous document: contains both MCP and manifest fields; pass --type"
+        )
+    if mcp:
+        return "mcp"
+    return "manifest"
+
+
+def parse_payload(
+    data: Any,
+    *,
+    source: str = "<memory>",
+    payload_type: str | None = None,
+) -> Payload:
+    selected = detect_payload_type(data, payload_type=payload_type)
+    if selected == "mcp":
+        return parse_mcp(data, source=source)
+    return parse_manifest(data, source=source)
+
+
+def payload_type_of(payload: Payload) -> str:
+    if isinstance(payload, McpServer):
+        return "mcp"
+    return "manifest"
+
+
+def parse_payload_bytes(
+    raw: bytes,
+    *,
+    source: str = "<memory>",
+    format: str | None = None,
+    payload_type: str | None = None,
+) -> Payload:
+    document = _decode_document(raw, source, format)
+    return parse_payload(document, source=source, payload_type=payload_type)
+
+
+def parse_manifest_bytes(
+    raw: bytes, *, source: str = "<memory>", format: str | None = None
+) -> SkillManifest:
+    document = _decode_document(raw, source, format)
     return parse_manifest(document, source=source)
 
 
-def load_manifest(path: str | Path, *, format: str | None = None) -> SkillManifest:
-    """Read and validate a manifest from disk."""
+def load_payload(
+    path: str | Path,
+    *,
+    format: str | None = None,
+    payload_type: str | None = None,
+) -> Payload:
+    payload_path = Path(path)
+    try:
+        raw = payload_path.read_bytes()
+    except OSError as exc:
+        raise PayloadError(f"cannot read payload {payload_path}: {exc}") from exc
+    return parse_payload_bytes(
+        raw,
+        source=str(payload_path),
+        format=format,
+        payload_type=payload_type,
+    )
 
+
+def load_manifest(path: str | Path, *, format: str | None = None) -> SkillManifest:
     manifest_path = Path(path)
     try:
         raw = manifest_path.read_bytes()
     except OSError as exc:
         raise ManifestError(f"cannot read manifest {manifest_path}: {exc}") from exc
     return parse_manifest_bytes(raw, source=str(manifest_path), format=format)
+
+
+__all__ = [
+    "ManifestError",
+    "McpParseError",
+    "Payload",
+    "PayloadError",
+    "PayloadTypeError",
+    "detect_payload_type",
+    "load_manifest",
+    "load_payload",
+    "parse_manifest",
+    "parse_manifest_bytes",
+    "parse_payload",
+    "parse_payload_bytes",
+    "payload_type_of",
+]

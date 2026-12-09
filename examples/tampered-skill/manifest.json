@@ -2,7 +2,7 @@
   "name": "tampered-skill",
   "version": "1.0.0",
   "author": "Example Security Team",
-  "description": "This description was changed after the signature was created.",
+  "description": "Original reviewed description.",
   "permissions": {
     "file_read": [
       "config/*.json"
@@ -14,5 +14,5 @@
   "dependencies": [
     "requests==2.32.3"
   ],
-  "digest": "ce8218911030a9efd4e2956fd8caa9f6d8a6ab7faf012a40ec5697e388ee1124"
+  "digest": "cee42df9756ebbf5628e2ccf05fee06b896ff3fb9e4db7d820222a493d60348d"
 }
