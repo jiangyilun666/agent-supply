@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .audit import audit_network_permissions, audit_permission_paths
+from .identity import PublisherIdentityError, validate_publisher_did
 from .models import (
     AuditFinding,
     AuditReport,
@@ -21,6 +22,7 @@ MCP_ALLOWED_TOP_LEVEL = frozenset(
         "name",
         "version",
         "title",
+        "publisher_did",
         "description",
         "websiteUrl",
         "repository",
@@ -109,6 +111,7 @@ class McpTool:
 class McpServer:
     name: str
     version: str
+    publisher_did: str
     description: str
     tools: tuple[McpTool, ...]
     package_count: int
@@ -236,6 +239,10 @@ def parse_mcp(data: Any, *, source: str = "<memory>") -> McpServer:
     version = _text(data.get("version"), "version", source)
     if not _VERSION_RE.fullmatch(version):
         raise McpParseError(f"{source}: invalid MCP server version")
+    try:
+        publisher_did = validate_publisher_did(data.get("publisher_did"))
+    except PublisherIdentityError as exc:
+        raise McpParseError(f"{source}: {exc}") from exc
     description = _text(data.get("description"), "description", source)
     tools_value = data.get("tools", [])
     if not isinstance(tools_value, list):
@@ -268,6 +275,7 @@ def parse_mcp(data: Any, *, source: str = "<memory>") -> McpServer:
     return McpServer(
         name=name,
         version=version,
+        publisher_did=publisher_did,
         description=description,
         tools=tools,
         package_count=package_count,

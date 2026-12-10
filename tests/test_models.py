@@ -22,6 +22,7 @@ def make_manifest(**overrides) -> SkillManifest:
         "name": "demo-skill",
         "version": "1.2.3",
         "author": "Alice",
+        "publisher_did": "did:web:example.com:demo",
         "description": "A demo.",
         "permissions": SkillPermissions(
             file_read=["config/*.json"],
@@ -74,6 +75,7 @@ def test_compute_manifest_digest_matches_independent_calculation() -> None:
         "name": manifest.name,
         "version": manifest.version,
         "author": manifest.author,
+        "publisher_did": manifest.publisher_did,
         "description": manifest.description,
         "permissions": {
             "file_read": manifest.permissions.file_read,

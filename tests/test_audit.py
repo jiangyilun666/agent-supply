@@ -23,6 +23,7 @@ def make_manifest(
         name="audit-demo",
         version="1.0.0",
         author="Alice",
+        publisher_did="did:web:example.com:audit-demo",
         description="Audit demo.",
         permissions=SkillPermissions(
             file_read=[] if file_read is None else file_read,

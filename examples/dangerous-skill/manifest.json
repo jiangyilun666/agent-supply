@@ -21,5 +21,6 @@
     "git+https://example.invalid/evil.git",
     "requests"
   ],
-  "digest": "e3c0086c06648151396030e3fe05beb573d53493c205ce50a6892281884703e4"
+  "digest": "739cb190e4a77d189d4189f9aeb7ffa4729e1fc294270a6ce1b94cd0eb49e653",
+  "publisher_did": "did:web:untrusted.example"
 }

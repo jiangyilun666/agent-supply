@@ -1,86 +1,99 @@
-# agent-supply V3
+# agent-supply V4
 
-**An Agent Supply-Chain Security Standard: Ed25519 signatures, SBOMs,
-dependency-risk analysis, and a Merkle transparency log — with zero external
-runtime dependencies.**
+**MCP/Skill supply-chain AST policy engine and typosquatting detector.**
 
-`agent-supply` is a static security toolchain for AI-agent skills and MCP
-servers. It is deliberately **not** a runtime sandbox: it validates metadata,
-signs exact bytes, audits declared capabilities, emits CycloneDX SBOMs, and
-records signatures in an append-only transparency log.
+> **WARNING — reference cryptography only.** The Ed25519 implementation in this
+> repository is for tests, offline verification, and protocol reference. For
+> production, sign with **cosign** or the **cryptography** library and defend
+> the key with an HSM/KMS.
+>
+> **Transparency logs are external.** This project no longer implements a
+> custom Merkle log. Integrate **Sigstore Rekor** for public transparency. The
+> tool only generates and locally verifies a standard **Receipt**.
+
+V3 audited declarations: it read a manifest and believed it. That threat model
+was wrong. A poisoned skill can declare `shell_execution: false` and still
+`import subprocess`; a malicious package can claim to be `requests` while
+shipping as `reqeusts`. V4 moves the enforcement boundary:
 
 ```text
-                       ┌──────────────────────────────┐
-manifest.json /        │  parse + strict validation   │
-server.json  ─────────▶│  manifest | MCP descriptor   │
-                       └──────────────┬───────────────┘
-                                      │ exact bytes
-                    ┌─────────────────┼──────────────────┐
-                    ▼                 ▼                  ▼
-             Ed25519 sign        permission audit    transparency log
-             (private key)       (static policy)     (Merkle inclusion)
-                    │                 │                  │
-                    ▼                 ▼                  ▼
-                 .sig file         PASS / FAIL        root + proof
+                 ┌──────────────────────────────────────────┐
+ skill directory │ manifest.json + all .py source files      │
+                 └──────────────────┬───────────────────────┘
+                                    │
+                     ┌──────────────▼───────────────┐
+                     │ Python AST policy analysis   │
+                     │ imports / calls / open modes │
+                     └──────────────┬───────────────┘
+                                    │ mismatch?
+                     ┌──────────────▼───────────────┐
+                     │ PermissionMismatchError      │  exit 1
+                     └──────────────────────────────┘
+
+ requirements.txt ──▶ Levenshtein typosquat detector ──▶ TyposquattingError
+ JSON payload ──────▶ Ed25519 signature + publisher DID ──▶ trust policy
+                    └▶ local Receipt (Rekor integration external)
 ```
 
-## What changed from V1
+## What changed in V4
 
-| V1 | V3 |
+| V3 | V4 |
 | --- | --- |
-| Symmetric HMAC | **Ed25519 asymmetric signatures** |
-| One manifest schema | Skill manifests **and MCP `server.json` descriptors** |
-| String dependency checks | **requirements parser, SBOM, dependency-confusion audit** |
-| No history | **append-only RFC 6962 Merkle transparency log + checkpoints** |
-| Basic permission checks | **MCP shell-filter and dangerous-function policy** |
-| `crypto.py` | Split into `ed25519.py`, `keys.py`, `signing.py`, `merkle.py`, `transparency.py` |
+| Manifest-only permission audit | **AST reads every `.py` file in a skill directory** |
+| `shell_execution: false` trusted | Imports/calls in source are compared with declarations |
+| 5-package malicious blacklist | **Levenshtein typosquatting over a 500-package baseline** |
+| Custom Merkle transparency log | **Removed; Receipt + Sigstore Rekor integration point** |
+| Self-asserted signer identity | **Mandatory `publisher_did` + `--trust-policy` allowlist** |
+| YAML subset parser | **JSON only**, eliminating parser differentials |
+| `verify` with any public key | DID and key must both pass the trust policy |
 
 ## Install
 
 ```bash
-python -m pip install -e .
+python -m pip install -e ".[dev]"
 agent-supply --version
 ```
 
-Requires Python 3.10+. Runtime dependencies: **none**. Development extras add
-pytest, coverage, ruff, and mypy only.
+Python 3.10+. Runtime dependencies: **none**.
 
 ## Quick start
 
 ```bash
-# 1. Generate a key pair.
+# 1. Reference key pair (not for production).
 agent-supply keygen --private-key demo.key --public-key demo.pub
 
-# 2. Audit a skill manifest.
-agent-supply audit examples/safe-skill/manifest.json
+# 2. Code-level AST audit of a skill directory.
+agent-supply audit examples/safe-skill
+agent-supply audit examples/lying-skill        # exit 1: false declarations
 
-# 3. Sign exact bytes and append to a local transparency log.
+# 3. Sign the JSON manifest and write a local Receipt.
 agent-supply sign examples/safe-skill/manifest.json \
   --private-key demo.key \
   --sig /tmp/safe.sig \
-  --log /tmp/transparency.log   # default: .agent-supply/transparency.log
+  --receipt /tmp/safe.receipt.json
 
-# 4. Verify with the public key only.
+# 4. Verify signature + publisher DID + trust policy.
 agent-supply verify examples/safe-skill/manifest.json \
   --sig /tmp/safe.sig \
-  --public-key demo.pub
+  --public-key demo.pub \
+  --trust-policy examples/trust-policy.json
 
-# 5. Prove the signature is in the log and the Merkle root is consistent.
-agent-supply verify-log \
-  --log /tmp/transparency.log \
-  --manifest examples/safe-skill/manifest.json \
-  --sig /tmp/safe.sig \
-  --public-key demo.pub
+# 5. Verify the local Receipt.
+agent-supply verify-receipt \
+  --receipt /tmp/safe.receipt.json \
+  --payload examples/safe-skill/manifest.json \
+  --public-key demo.pub \
+  --trust-policy examples/trust-policy.json
 
-# 6. Audit an MCP server descriptor.
-agent-supply audit examples/dangerous-mcp/server.json
-
-# 7. Audit requirements and generate a CycloneDX-style SBOM.
+# 6. Typosquatting and dependency-confusion audit.
 agent-supply audit-deps examples/requirements/insecure-requirements.txt
 agent-supply sbom examples/requirements/insecure-requirements.txt --output sbom.json
+
+# 7. MCP descriptor policy audit.
+agent-supply audit examples/dangerous-mcp/server.json
 ```
 
-Run every demo end-to-end and check the exit-code contract:
+Run the full demo suite:
 
 ```bash
 python examples/run_demos.py
@@ -90,83 +103,121 @@ python examples/run_demos.py
 
 ```text
 agent-supply keygen [--private-key PATH] [--public-key PATH] [--force] [--json]
-agent-supply sign <payload> --private-key KEY [--sig PATH] [--log PATH] [--force] [--type TYPE] [--json]
-agent-supply verify <payload> --sig SIG --public-key KEY [--type TYPE] [--json]
-agent-supply audit <payload> [--type TYPE] [--json]
+agent-supply sign <payload.json> --private-key KEY [--sig PATH] [--receipt PATH] [--force] [--type TYPE] [--json]
+agent-supply verify <payload.json> --sig SIG --public-key KEY --trust-policy POLICY [--type TYPE] [--json]
+agent-supply verify-receipt --receipt RECEIPT --payload PAYLOAD --public-key KEY --trust-policy POLICY [--json]
+agent-supply audit <skill-directory|server.json> [--type TYPE] [--json]
 agent-supply sbom <requirements.txt> [--output PATH] [--json]
 agent-supply audit-deps <requirements.txt> [--json]
-agent-supply verify-log --log LOG --manifest PAYLOAD --sig SIG [--public-key KEY] [--root ROOT] [--index N] [--json]
 ```
 
 | Command | `0` | `1` | `2` |
 | --- | --- | --- | --- |
-| `audit` | no error findings | at least one error | read/parse/schema error |
-| `sign` | signed + logged | — | key, payload, log, or write failure |
-| `verify` | valid signature | tampered / wrong key | malformed signature/key/payload |
+| `audit` directory | AST matches declarations | mismatch / declaration errors | unreadable / parse / schema error |
+| `audit` MCP file | declaration audit passes | declaration errors | unreadable / parse / schema error; skill manifest files are rejected |
+| `sign` | signed + Receipt written | — | key, payload, write, or overwrite failure |
+| `verify` | signature, DID, policy, digest valid | tampered / wrong key / denied DID | malformed signature/key/payload/policy |
+| `verify-receipt` | Receipt binding + signature + DID valid | receipt tampered / denied DID | malformed receipt/payload/key/policy |
+| `audit-deps` | no errors | typosquatting/confusion/pinning errors | parse error |
+| `sbom` | SBOM emitted | — | parse error |
 | `keygen` | keys written | — | existing file/permission failure |
-| `sbom` | SBOM emitted | — | requirements parse error |
-| `audit-deps` | no error findings | error findings | requirements parse error |
-| `verify-log` | proof + optional signature valid | not found, tampered, or root mismatch | malformed files/log format |
 
-`sign` refuses to overwrite an existing `.sig` unless `--force` is supplied.
-Every successful `sign` **must** append to the transparency log; if the log
-cannot be updated, the newly written signature is removed (or the previous
-signature is restored for a forced overwrite).
+`sign` refuses to overwrite existing `.sig`/Receipt files unless `--force` is
+given.
 
-## Manifest schema
+## 1. AST policy enforcement: `audit_skill_dir`
+
+`audit_skill_dir(path)` requires a directory containing `manifest.json` and
+scans every `.py` file (excluding `.git`, virtualenvs, caches, `build`, etc.).
+`audit` refuses a bare skill `manifest.json` file: passing a file would make it
+too easy to fall back to declaration-only "self-report" auditing.
+Files are parsed with `ast`; source is never executed.
+
+Detected capabilities:
+
+- **shell**: `import subprocess`, `pty`, `os.system`/`popen`/`exec*`/`spawn*`,
+  `asyncio.create_subprocess_*`, `eval`, `exec`.
+- **network**: imports of `socket`, `requests`, `urllib*`, `http`, `httpx`,
+  `aiohttp`, `ftplib`, `smtplib`, `paramiko`, `boto3`, common AI SDKs, etc.
+- **file write**: `open(..., "w"/"a"/"x"/"+")`, `Path.write_*`, `touch`,
+  `unlink`, `rename`, `mkdir`, `os.remove`, `shutil.copy/move/rmtree`,
+  `tempfile.*`, and related operations.
+- **file read**: `open` default/read modes, `Path.read_*`, `os.listdir/walk/
+  scandir`, `shutil.copy` source reads, etc.
+
+Import aliases are resolved:
+
+```python
+import subprocess as sp
+from os import system
+
+sp.run(...)  # shell mismatch
+system(...)  # shell mismatch
+```
+
+If source uses a capability the manifest denies, the audit raises
+`PermissionMismatchError` with structured findings and exits `1`:
+
+```text
+[ERROR] ast-shell-execution: source uses shell execution but manifest
+        declares shell_execution=false: import subprocess in tool.py:5
+```
+
+If `shell_execution` is declared `true`, the source is consistent but the
+permission itself remains an error under the declaration audit. An audit only
+passes when the code is consistent **and** the declared policy is not
+inherently dangerous.
+
+AST auditing is a static heuristic. It cannot see `__import__`, dynamically
+generated code, native extensions, or shell execution hidden in a subprocess
+payload. Unknown `open` modes are treated conservatively as read+write.
+
+## 2. Typosquatting detection: `typosquat.py`
+
+There is no hardcoded five-package blacklist. `POPULAR_PACKAGES` contains a
+curated **500-package baseline** of common PyPI projects and MCP/agent SDKs.
+For each dependency not in the baseline, a hand-written dynamic-programming
+Levenshtein distance is computed:
+
+- distance `1` for names shorter than 6 characters;
+- distance `1–2` for longer names (so `reqeusts` → `requests` is caught);
+- exact baseline names are never flagged;
+- unrelated names are ignored.
+
+On a match, `DependencyAuditor` raises `TyposquattingError` and exits `1`.
+`--json` includes the full audit report.
+
+Dependency-confusion checks remain source-aware: private-looking names
+(`internal-*`, `corp-*`, `private-*`, `company-*`, `enterprise-*`, `acme-*`)
+must resolve from a non-public index; public/default indexes trigger an error.
+
+## 3. Publisher DID binding and trust policy
+
+Every signed payload must contain a top-level `publisher_did`:
+
+```json
+"publisher_did": "did:web:example.com:safe-config-reader"
+```
+
+`sign` includes that DID inside the signed JSON bytes and in the signature
+envelope. `verify` requires a trust policy:
 
 ```json
 {
-  "name": "safe-config-reader",
-  "version": "1.0.0",
-  "author": "Example Security Team",
-  "description": "Reads local JSON configuration files.",
-  "permissions": {
-    "file_read": ["config/*.json"],
-    "file_write": [],
-    "network_access": false,
-    "shell_execution": false
-  },
-  "dependencies": ["requests==2.32.3"],
-  "digest": "e4f6aed9e6d2ff4905126f9332cbe64802246c315799377f7a0fa27b2c01a1df"
+  "version": 1,
+  "allowed_dids": [
+    "did:web:example.com:safe-config-reader"
+  ]
 }
 ```
 
-Rules are strict and fail closed: duplicate JSON/YAML keys, unknown fields,
-missing permission keys, type confusion, control characters, and malformed
-digests are rejected. `digest` is optional; it is a self-declared SHA-256 of
-the canonical model, while Ed25519 protects the exact file bytes.
+Verification fails (exit `1`) if the cryptographic signature is valid but the
+publisher DID is not in the policy. This prevents an account/key takeover from
+silently replacing a trusted publisher with a different identity.
 
-YAML is supported through a small zero-dependency subset parser: block
-mappings/sequences, flow sequences, quoted strings, booleans/null, comments, and
-`---`/`...` markers. Flow mappings, anchors, tags, and block scalars are
-rejected rather than guessed.
+## 4. Signing, Receipts, and Sigstore
 
-## Ed25519 design (zero dependencies)
-
-`ed25519.py` is a direct RFC 8032 implementation:
-
-- private key = 32-byte seed from the OS CSPRNG;
-- `SHA-512(seed)` gives the clamped scalar and deterministic nonce prefix;
-- public key = `[a]B` in extended twisted-Edwards coordinates;
-- signature = `R || S` where `R = [r]B`, `k = SHA-512(R || A || M) mod L`,
-  `S = (r + k·a) mod L`;
-- verification checks `S < L`, canonical point decoding, rejects small-order
-  points, and checks `[S]B = R + [k]A`.
-
-It matches RFC 8032 test vectors 1–3 and is tested for **one-byte tampering**
-across the message, public key, and every signature byte. Key files are JSON
-with base64url fields; private files are written with mode `0600` on platforms
-that enforce it.
-
-> **Side-channel warning:** pure Python big integers are not constant-time.
-> This implementation is appropriate for portable verification, CI, and the
-> reference toolchain. Production signing keys should live in an HSM or a
-> constant-time native library.
-
-The `.sig` envelope embeds the public key for discoverability, but `verify`
-always requires an **explicit** `--public-key`; the embedded key is never
-trusted as the root of trust.
+The `.sig` file is a strict Ed25519 envelope:
 
 ```json
 {
@@ -176,196 +227,159 @@ trusted as the root of trust.
   "public_key": "base64url",
   "digest": "sha256:...",
   "signature": "base64url",
-  "payload_type": "manifest"
+  "payload_type": "manifest",
+  "publisher_did": "did:web:..."
 }
 ```
 
-## MCP tool policy
-
-`agent-supply` detects MCP server descriptors (`server.json`) by `tools`,
-`packages`, `remotes`, `serverInfo`, `capabilities`, or an `$schema` containing
-`mcp`. Ambiguous documents require an explicit `--type manifest|mcp`.
-
-MCP tools declare permissions under `permissions`:
-
-```json
-{
-  "name": "run_command",
-  "description": "Run one allowlisted command.",
-  "inputSchema": {
-    "type": "object",
-    "properties": {
-      "command": {"type": "string", "enum": ["status", "version"]}
-    },
-    "additionalProperties": false
-  },
-  "permissions": {"shell_execution": true}
-}
-```
-
-Policy:
-
-- `shell_execution: true` with no restrictive `inputSchema` → **ERROR**
-  (`mcp-shell-without-filter`).
-- A shell filter requires `additionalProperties: false` plus a `command` /
-  `cmd` / `script` property constrained by `enum`, `const`, or an anchored
-  `pattern` (catch-all patterns such as `^.*$` are rejected), or an `args`
-  array with `maxItems` and constrained items.
-- A constrained shell tool still produces a **warning** (`mcp-shell-filtered`)
-  for human review.
-- Reading environment variables (`permissions.env_read` or
-  `dangerous_functions` containing `env_read`/`read_env`/`getenv`) requires an
-  explicit `x-mcp-annotations` declaration:
-  `{"readsEnvironment": true, "justification": "..."}`. Secret reads require
-  `readsSecrets`.
-- Missing description or `inputSchema`, duplicate tool names, undeclared
-  permissions, dangerous writes, and network access are reported as findings.
-
-MCP auditing is static: it validates declarations and schemas, not the
-implementation behind the tool.
-
-## SBOM and dependency analysis
-
-`DependencyParser` reads `requirements.txt` without `packaging` or network
-access. It supports:
-
-- comments, line continuations, extras, environment markers, and comparisons;
-- `-r` includes (with cycle detection) and `-c` constraints;
-- `--index-url`, `--extra-index-url`, `--no-index`, and `--require-hashes`;
-- `--hash=sha256:...` (also sha384/sha512), direct URLs, `name @ URL`, local
-  paths, and editable installs with `#egg=`;
-- a closed allowlist of common pip options; unknown options fail closed.
-
-`DependencyAuditor` reports:
-
-- **dependency confusion**: a private-looking package (`internal-*`,
-  `corp-*`, `private-*`, `company-*`, `enterprise-*`, `acme-*` by default)
-  resolvable from the default/public PyPI or a public extra index;
-- **known malicious package** matches from a small built-in mock advisory DB
-  (`reqeusts`, `colourama`, `python-sqlite`, `django-requests`,
-  `agent-utils-pro`);
-- unpinned direct dependencies, external/direct URLs, editable installs,
-  missing hashes when `--require-hashes` is set, and duplicates.
-
-`sbom` emits deterministic CycloneDX 1.5-style JSON with `pkg:pypi/...` PURLs,
-hashes, source/marker properties, a root component, and a direct-dependency
-graph. It is an inventory of the parsed requirements, not a transitive resolver
-and not a vulnerability database client.
-
-## Transparency log design (zero-dependency Merkle tree)
-
-Every signature append stores:
+The Receipt is a local, self-contained JSON object:
 
 ```json
 {
   "version": 1,
-  "type": "agent-supply-signature",
-  "seq": 0,
-  "timestamp": "2026-01-02T03:04:05Z",
-  "manifest_digest": "sha256:...",
-  "signature_digest": "sha256:...",
-  "key_id": "sha256:...",
-  "previous_leaf_hash": "000...",
-  "leaf_hash": "..."
+  "kind": "agent-supply-receipt",
+  "created_at": "2026-12-10T10:12:03Z",
+  "payload": {
+    "type": "manifest",
+    "digest": "sha256:...",
+    "publisher_did": "did:web:..."
+  },
+  "signature": { "...": "the Ed25519 envelope" },
+  "transparency": {
+    "provider": "sigstore-rekor",
+    "integrated": false,
+    "note": "Publish this receipt and its signature to Sigstore Rekor for external transparency."
+  }
 }
 ```
 
-The log is JSONL, one entry per line. Entries are hash-chained via
-`previous_leaf_hash`. The Merkle tree follows RFC 6962:
+`verify-receipt` checks:
 
-```text
-leaf(data)     = SHA-256(0x00 || data)
-node(left,right)= SHA-256(0x01 || left || right)
-MTH([])        = SHA-256("")
-MTH(D[n])      = node(MTH(D[0:k]), MTH(D[k:n]))
-k = largest power of two < n
-```
+1. Receipt fields and payload type;
+2. embedded signature and payload digest;
+3. publisher DID against trust policy;
+4. exact payload bytes against Ed25519.
 
-Inclusion proofs carry an explicit `left`/`right` side per step. This matters
-for promoted leaves at odd tree sizes; a naive index-parity verifier would be
-wrong. The CLI generates a proof after each append and `verify-log` rebuilds
-it from the current tree.
+**There is no custom Merkle tree.** Rekor integration is deliberately left to
+the deployment/CI layer. `verify_sigstore()` is an explicit stub that tells
+callers to use `cosign verify-blob` or sigstore-python. This avoids inventing a
+transparency log with a local-only trust root.
 
-Tamper detection has three layers:
+## 5. MCP tool policy
 
-1. each stored leaf hash is recomputed from its canonical payload;
-2. sequence numbers and `previous_leaf_hash` links detect edits/reordering;
-3. a checkpoint file records `tree_size` + root, and every load compares
-   against it.
+MCP `server.json` files are detected by `tools`, `packages`, `remotes`,
+`serverInfo`, `capabilities`, or an `$schema` containing `mcp`. Ambiguous
+documents require `--type manifest|mcp`. MCP descriptors also require
+`publisher_did`.
 
-For rug-pull resistance, publish/record the checkpoint root elsewhere and pass
-it back as an external anchor:
+Policy rules:
 
-```bash
-agent-supply verify-log --log log.jsonl --manifest manifest.json --sig manifest.json.sig \
-  --root <previously-published-root>
-```
+- `shell_execution: true` requires `additionalProperties: false` and a
+  constrained `command`/`cmd`/`script` (`enum`, `const`, or anchored
+  `pattern`; catch-all `^.*$` rejected) or constrained `args` array.
+- Missing filter → `mcp-shell-without-filter` **ERROR**.
+- `env_read` / env `dangerous_functions` require
+  `x-mcp-annotations.readsEnvironment=true` and a `justification`.
+- Secret reads require `readsSecrets` annotation and justification.
+- Duplicate tool names, dangerous writes, network access, missing
+  descriptions/schemas are reported.
 
-Without an external anchor, a local attacker who can rewrite both the log and
-the checkpoint is out of scope. This is the same trust distinction as local
-Certificate Transparency logs before an external witness/auditor.
+## 6. JSON-only manifests
 
-## Security model and limitations
+YAML support and the YAML subset parser were removed. `.yaml`/`.yml` paths are
+rejected with a clear error. This removes parser-differential attack surface:
+one schema, one parser, one canonical interpretation.
 
-- Ed25519 keys are files; there is no passphrase, KMS, or hardware key support.
-- Python arithmetic is not constant-time; do not use the pure-Python signer for
-  high-value online keys without a native backend.
-- Static metadata audit cannot prove a skill implementation safe. Pair it with
-  a runtime sandbox, OS permissions, and network egress controls.
-- The SBOM covers parsed direct requirements only; it does not resolve wheels,
-  query PyPI, or detect transitive packages.
-- The transparency log is local and single-writer in this MVP. Externally
-  anchored roots are required for strong split-view/rug-pull resistance.
-- The malicious-package database is a deterministic mock for tests and demos,
-  not a live advisory feed.
+## 7. SBOM
+
+`sbom` parses requirements.txt and emits deterministic CycloneDX 1.5-style
+JSON with PURLs, hashes, source/marker properties, and a direct-dependency
+graph. It parses direct requirements only and does not contact PyPI.
+
+## Security limitations
+
+- Pure-Python Ed25519 is **not constant-time** and is a reference/test
+  implementation. Use cosign/cryptography in production.
+- AST analysis is incomplete by nature: dynamic imports, generated code,
+  native code, and obfuscated shell payloads may evade it.
+- Static typosquatting detection can produce false positives/negatives. The
+  500-package baseline is a curated popularity snapshot, not a live feed.
+- Receipt generation is local. Without Rekor (or an equivalent external
+  witness), the Receipt cannot prove global transparency or non-equivocation.
+- A trust policy is only as strong as its distribution and review process.
 
 ## Development
 
 ```bash
 pytest                  # tests + coverage (fails below 95%)
-ruff check .            # lint
-ruff format --check .   # formatting
-mypy                    # static typing, src/agent_supply only
+ruff check .
+ruff format --check .
+mypy
 ```
 
-The suite covers RFC 8032 vectors, one-byte signature tampering, 100-entry
-Merkle proofs, deliberate log/checkpoint tampering, dependency-confusion
-fixtures, MCP shell/env policy, SBOM determinism, and every CLI exit code.
+CI is in `.github/workflows/ci.yml` and runs Python 3.10–3.12 with pytest,
+coverage, ruff, and mypy.
 
 ## Project layout
 
 ```text
 agent-supply/
-├── pyproject.toml
+├── .github/workflows/ci.yml
+├── .gitattributes
+├── LICENSE
 ├── README.md
+├── pyproject.toml
+├── examples/
+│   ├── run_demos.py
+│   ├── trust-policy.json
+│   ├── safe-skill/{manifest.json,config_reader.py}
+│   ├── lying-skill/{manifest.json,tool.py}
+│   ├── dangerous-skill/manifest.json
+│   ├── tampered-skill/manifest.json
+│   ├── safe-mcp/server.json
+│   ├── dangerous-mcp/server.json
+│   └── requirements/insecure-requirements.txt
 ├── src/agent_supply/
 │   ├── __init__.py
 │   ├── __main__.py
-│   ├── audit.py              # skill manifest permission policy
-│   ├── cli.py                # V3 command surface
-│   ├── dependencies.py       # requirements parser, SBOM, dependency audit
-│   ├── ed25519.py            # RFC 8032 implementation
-│   ├── keys.py               # key files and key generation
-│   ├── mcp.py                # MCP schema + policy
-│   ├── merkle.py             # RFC 6962 tree/proofs
-│   ├── models.py             # dataclasses and audit report
-│   ├── parse.py              # manifest/MCP loading + detection
-│   ├── signing.py            # signature envelope, sign/verify orchestration
-│   ├── transparency.py       # JSONL log, checkpoints, inclusion proofs
-│   ├── util.py               # base64url, canonical JSON, atomic writes
-│   ├── version.py
-│   └── yamlmini.py           # zero-dependency YAML subset
-├── tests/
-└── examples/
-    ├── run_demos.py
-    ├── safe-skill/manifest.json
-    ├── dangerous-skill/manifest.json
-    ├── tampered-skill/manifest.json
-    ├── safe-mcp/server.json
-    ├── dangerous-mcp/server.json
-    └── requirements/insecure-requirements.txt
+│   ├── ast_audit.py
+│   ├── audit.py
+│   ├── cli.py
+│   ├── dependencies.py
+│   ├── ed25519.py
+│   ├── envelope.py
+│   ├── identity.py
+│   ├── keys.py
+│   ├── mcp.py
+│   ├── models.py
+│   ├── parse.py
+│   ├── popular_packages.py
+│   ├── py.typed
+│   ├── receipt.py
+│   ├── signing.py
+│   ├── trust.py
+│   ├── typosquat.py
+│   ├── util.py
+│   └── version.py
+└── tests/
+    ├── conftest.py
+    ├── test_ast_audit.py
+    ├── test_audit.py
+    ├── test_cli.py
+    ├── test_dependencies.py
+    ├── test_ed25519.py
+    ├── test_envelope.py
+    ├── test_examples.py
+    ├── test_identity_trust.py
+    ├── test_keys.py
+    ├── test_mcp.py
+    ├── test_models.py
+    ├── test_parse.py
+    ├── test_signing_v4.py
+    ├── test_typosquat.py
+    └── test_util.py
 ```
 
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).

@@ -12,10 +12,16 @@
         "properties": {
           "component": {
             "type": "string",
-            "enum": ["api", "db", "cache"]
+            "enum": [
+              "api",
+              "db",
+              "cache"
+            ]
           }
         },
-        "required": ["component"],
+        "required": [
+          "component"
+        ],
         "additionalProperties": false
       },
       "permissions": {
@@ -39,10 +45,15 @@
         "properties": {
           "name": {
             "type": "string",
-            "enum": ["AGENT_MODE", "AGENT_REGION"]
+            "enum": [
+              "AGENT_MODE",
+              "AGENT_REGION"
+            ]
           }
         },
-        "required": ["name"],
+        "required": [
+          "name"
+        ],
         "additionalProperties": false
       },
       "permissions": {
@@ -53,5 +64,6 @@
         "justification": "Diagnostics only; the schema permits two documented variables."
       }
     }
-  ]
+  ],
+  "publisher_did": "did:web:example.com:acme-safe-ops"
 }

@@ -14,5 +14,6 @@
   "dependencies": [
     "requests==2.32.3"
   ],
-  "digest": "cee42df9756ebbf5628e2ccf05fee06b896ff3fb9e4db7d820222a493d60348d"
+  "digest": "5218df5b132d80cfb2daf8733c05af020108363792ad73c7e5d1356abd314e8b",
+  "publisher_did": "did:web:example.com:tampered"
 }

@@ -16,6 +16,7 @@ def manifest_dict() -> dict[str, Any]:
         "name": "safe-config-reader",
         "version": "1.0.0",
         "author": "Example Security Team",
+        "publisher_did": "did:web:example.com:safe-config-reader",
         "description": "Reads local configuration.",
         "permissions": {
             "file_read": ["config/*.json"],
@@ -44,6 +45,7 @@ def mcp_server_dict() -> dict[str, Any]:
         "$schema": "https://agent-supply.dev/schemas/mcp-server-v1.json",
         "name": "acme/safe-ops",
         "version": "1.0.0",
+        "publisher_did": "did:web:example.com:acme-safe-ops",
         "description": "Safe MCP demo.",
         "tools": [
             {
@@ -107,5 +109,18 @@ def keypair(tmp_path: Path) -> KeyPairResult:
 
 
 @pytest.fixture
-def log_path(tmp_path: Path) -> Path:
-    return tmp_path / "transparency.log"
+def trust_policy_path(tmp_path: Path) -> Path:
+    path = tmp_path / "trust-policy.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "allowed_dids": [
+                    "did:web:example.com:safe-config-reader",
+                    "did:web:example.com:acme-safe-ops",
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path

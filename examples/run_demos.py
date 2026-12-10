@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Run the V3 end-to-end demos and assert their documented exit codes."""
+"""Run the V4 end-to-end demos and assert their documented exit codes."""
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -34,53 +35,76 @@ def run(*args: str) -> int:
 
 
 def main() -> int:
-    safe = str(EXAMPLES / "safe-skill" / "manifest.json")
-    dangerous = str(EXAMPLES / "dangerous-skill" / "manifest.json")
+    safe_manifest = str(EXAMPLES / "safe-skill" / "manifest.json")
+    dangerous_skill = str(EXAMPLES / "dangerous-skill")
+    lying_dir = str(EXAMPLES / "lying-skill")
     tampered_source = str(EXAMPLES / "tampered-skill" / "manifest.json")
     safe_mcp = str(EXAMPLES / "safe-mcp" / "server.json")
     dangerous_mcp = str(EXAMPLES / "dangerous-mcp" / "server.json")
     requirements = str(EXAMPLES / "requirements" / "insecure-requirements.txt")
 
     results: dict[str, int] = {}
-    with tempfile.TemporaryDirectory(prefix="agent-supply-v3-demo-") as tmp_name:
+    with tempfile.TemporaryDirectory(prefix="agent-supply-v4-demo-") as tmp_name:
         tmp = Path(tmp_name)
         private_key = str(tmp / "demo.key")
         public_key = str(tmp / "demo.pub")
-        log = str(tmp / "transparency.log")
-        safe_sig = str(tmp / "safe-manifest.sig")
+        signature = str(tmp / "safe.sig")
+        receipt = str(tmp / "safe.receipt.json")
+        trust_policy = tmp / "trust-policy.json"
+        trust_policy.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "allowed_dids": [
+                        "did:web:example.com:safe-config-reader",
+                        "did:web:example.com:tampered",
+                    ],
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
 
         results["1a. keygen"] = run(
             "keygen", "--private-key", private_key, "--public-key", public_key
         )
-        results["1b. safe audit"] = run("audit", safe)
-        results["1c. safe sign"] = run(
+        results["1b. safe AST dir audit"] = run("audit", str(EXAMPLES / "safe-skill"))
+        results["1c. lying skill AST mismatch"] = run("audit", lying_dir)
+        results["1d. safe sign"] = run(
             "sign",
-            safe,
+            safe_manifest,
             "--private-key",
             private_key,
             "--sig",
-            safe_sig,
-            "--log",
-            log,
+            signature,
+            "--receipt",
+            receipt,
         )
-        results["1d. safe verify"] = run(
-            "verify", safe, "--sig", safe_sig, "--public-key", public_key
-        )
-        results["1e. safe verify-log"] = run(
-            "verify-log",
-            "--log",
-            log,
-            "--manifest",
-            safe,
+        results["1e. safe verify with DID policy"] = run(
+            "verify",
+            safe_manifest,
             "--sig",
-            safe_sig,
+            signature,
             "--public-key",
             public_key,
+            "--trust-policy",
+            str(trust_policy),
         )
-        results["2. dangerous manifest audit"] = run("audit", dangerous)
+        results["1f. safe verify-receipt"] = run(
+            "verify-receipt",
+            "--receipt",
+            receipt,
+            "--payload",
+            safe_manifest,
+            "--public-key",
+            public_key,
+            "--trust-policy",
+            str(trust_policy),
+        )
+        results["2. dangerous skill audit"] = run("audit", dangerous_skill)
         results["3. safe MCP audit"] = run("audit", safe_mcp)
         results["4. dangerous MCP audit"] = run("audit", dangerous_mcp)
-        results["5. dependency audit"] = run("audit-deps", requirements)
+        results["5. typosquatting audit"] = run("audit-deps", requirements)
         results["6. SBOM"] = run("sbom", requirements, "--output", str(tmp / "sbom.json"))
 
         tampered_copy = tmp / "tampered.json"
@@ -93,35 +117,36 @@ def main() -> int:
             private_key,
             "--sig",
             tampered_sig,
-            "--log",
-            log,
+            "--receipt",
+            str(tmp / "tampered.receipt.json"),
         )
-        # One extra byte is enough: signatures cover exact bytes, not parsed
-        # semantics. Appending whitespace keeps the manifest valid JSON while
-        # invalidating the Ed25519 signature.
+        # One extra byte invalidates the Ed25519 signature while remaining valid JSON.
         tampered_copy.write_bytes(tampered_copy.read_bytes() + b"\n")
-        results["7b. tampered verify"] = run(
+        results["7b. one-byte tampered verify"] = run(
             "verify",
             str(tampered_copy),
             "--sig",
             tampered_sig,
             "--public-key",
             public_key,
+            "--trust-policy",
+            str(trust_policy),
         )
 
     expected = {
         "1a. keygen": 0,
-        "1b. safe audit": 0,
-        "1c. safe sign": 0,
-        "1d. safe verify": 0,
-        "1e. safe verify-log": 0,
-        "2. dangerous manifest audit": 1,
+        "1b. safe AST dir audit": 0,
+        "1c. lying skill AST mismatch": 1,
+        "1d. safe sign": 0,
+        "1e. safe verify with DID policy": 0,
+        "1f. safe verify-receipt": 0,
+        "2. dangerous skill audit": 1,
         "3. safe MCP audit": 0,
         "4. dangerous MCP audit": 1,
-        "5. dependency audit": 1,
+        "5. typosquatting audit": 1,
         "6. SBOM": 0,
         "7a. tampered sign": 0,
-        "7b. tampered verify": 1,
+        "7b. one-byte tampered verify": 1,
     }
     failures = [
         f"{name}: expected exit {expected[name]}, got {code}"
@@ -135,7 +160,7 @@ def main() -> int:
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return 1
-    print("\nAll demo exit codes match the V3 contract.")
+    print("\nAll demo exit codes match the V4 contract.")
     return 0
 
 

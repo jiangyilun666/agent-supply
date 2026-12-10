@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "allowed_dids": [
+    "did:web:example.com:safe-config-reader"
+  ]
+}

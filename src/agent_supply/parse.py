@@ -1,4 +1,4 @@
-"""Manifest/MCP loading, type detection, and strict schema validation."""
+"""JSON-only manifest/MCP loading, type detection, and schema validation."""
 
 from __future__ import annotations
 
@@ -8,12 +8,11 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from .identity import PublisherIdentityError, validate_publisher_did
 from .mcp import McpParseError, McpServer, is_manifest_hint, is_mcp_hint, parse_mcp
 from .models import PayloadError, SkillManifest, SkillPermissions
 from .util import DuplicateKeyError, loads_strict
-from .yamlmini import YamlSubsetError, load_yaml
 
-_FORMAT_SUFFIXES = {".json": "json", ".yaml": "yaml", ".yml": "yaml"}
 _NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 _VERSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+_-]{0,63}\Z")
 _DIGEST_RE = re.compile(r"[0-9a-fA-F]{64}\Z")
@@ -22,6 +21,7 @@ _TOP_LEVEL_FIELDS = frozenset(
         "name",
         "version",
         "author",
+        "publisher_did",
         "description",
         "permissions",
         "dependencies",
@@ -66,6 +66,10 @@ def parse_manifest(data: Any, *, source: str = "<memory>") -> SkillManifest:
     if not _VERSION_RE.fullmatch(version):
         raise ManifestError(f"{source}: version must match [A-Za-z0-9][A-Za-z0-9.+_-]*")
     author = _text_field(data["author"], "author", source, max_length=256)
+    try:
+        publisher_did = validate_publisher_did(data["publisher_did"])
+    except PublisherIdentityError as exc:
+        raise ManifestError(f"{source}: {exc}") from exc
     description = _text_field(
         data["description"], "description", source, max_length=4096, multiline=True
     )
@@ -124,6 +128,7 @@ def parse_manifest(data: Any, *, source: str = "<memory>") -> SkillManifest:
         name=name,
         version=version,
         author=author,
+        publisher_did=publisher_did,
         description=description,
         permissions=SkillPermissions(
             file_read=file_read,
@@ -192,34 +197,19 @@ def _string_list(
     return result
 
 
-def _detect_format(source: str, text: str) -> str:
-    suffix = Path(source).suffix.lower()
-    if suffix in _FORMAT_SUFFIXES:
-        return _FORMAT_SUFFIXES[suffix]
-    return "json" if text.lstrip().startswith("{") else "yaml"
-
-
-def _decode_document(raw: bytes, source: str, format: str | None) -> Any:
-    if format is not None and format not in {"json", "yaml"}:
-        raise PayloadError(f"{source}: unsupported manifest format: {format}")
+def decode_json_document(raw: bytes, source: str) -> Any:
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise PayloadError(f"{source}: payload is not valid UTF-8") from exc
-    selected = format or _detect_format(source, text)
-    if selected == "json":
-        try:
-            return loads_strict(text)
-        except DuplicateKeyError as exc:
-            raise PayloadError(f"{source}: {exc}") from exc
-        except json.JSONDecodeError as exc:
-            raise PayloadError(
-                f"{source}: invalid JSON at line {exc.lineno}, column {exc.colno}: {exc.msg}"
-            ) from exc
     try:
-        return load_yaml(text)
-    except YamlSubsetError as exc:
-        raise PayloadError(f"{source}: invalid YAML: {exc}") from exc
+        return loads_strict(text)
+    except DuplicateKeyError as exc:
+        raise PayloadError(f"{source}: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise PayloadError(
+            f"{source}: invalid JSON at line {exc.lineno}, column {exc.colno}: {exc.msg}"
+        ) from exc
 
 
 def detect_payload_type(data: Any, *, payload_type: str | None = None) -> str:
@@ -262,24 +252,20 @@ def parse_payload_bytes(
     raw: bytes,
     *,
     source: str = "<memory>",
-    format: str | None = None,
     payload_type: str | None = None,
 ) -> Payload:
-    document = _decode_document(raw, source, format)
+    document = decode_json_document(raw, source)
     return parse_payload(document, source=source, payload_type=payload_type)
 
 
-def parse_manifest_bytes(
-    raw: bytes, *, source: str = "<memory>", format: str | None = None
-) -> SkillManifest:
-    document = _decode_document(raw, source, format)
+def parse_manifest_bytes(raw: bytes, *, source: str = "<memory>") -> SkillManifest:
+    document = decode_json_document(raw, source)
     return parse_manifest(document, source=source)
 
 
 def load_payload(
     path: str | Path,
     *,
-    format: str | None = None,
     payload_type: str | None = None,
 ) -> Payload:
     payload_path = Path(path)
@@ -287,21 +273,24 @@ def load_payload(
         raw = payload_path.read_bytes()
     except OSError as exc:
         raise PayloadError(f"cannot read payload {payload_path}: {exc}") from exc
+    if payload_path.suffix.lower() in {".yaml", ".yml"}:
+        raise PayloadError(f"{payload_path}: YAML is not supported in V4; use JSON")
     return parse_payload_bytes(
         raw,
         source=str(payload_path),
-        format=format,
         payload_type=payload_type,
     )
 
 
-def load_manifest(path: str | Path, *, format: str | None = None) -> SkillManifest:
+def load_manifest(path: str | Path) -> SkillManifest:
     manifest_path = Path(path)
     try:
         raw = manifest_path.read_bytes()
     except OSError as exc:
         raise ManifestError(f"cannot read manifest {manifest_path}: {exc}") from exc
-    return parse_manifest_bytes(raw, source=str(manifest_path), format=format)
+    if manifest_path.suffix.lower() in {".yaml", ".yml"}:
+        raise ManifestError(f"{manifest_path}: YAML is not supported in V4; use JSON")
+    return parse_manifest_bytes(raw, source=str(manifest_path))
 
 
 __all__ = [
@@ -310,6 +299,7 @@ __all__ = [
     "Payload",
     "PayloadError",
     "PayloadTypeError",
+    "decode_json_document",
     "detect_payload_type",
     "load_manifest",
     "load_payload",

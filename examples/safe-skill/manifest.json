@@ -15,5 +15,6 @@
   "dependencies": [
     "requests==2.32.3"
   ],
-  "digest": "e4f6aed9e6d2ff4905126f9332cbe64802246c315799377f7a0fa27b2c01a1df"
+  "digest": "9251f095ee5536a980faa779de85cddc8281fb838829a64b20dd472c4e82fcad",
+  "publisher_did": "did:web:example.com:safe-config-reader"
 }

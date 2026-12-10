@@ -1,4 +1,4 @@
-"""Command-line interface and exit-code contract for agent-supply V3."""
+"""Command-line interface for agent-supply V4."""
 
 from __future__ import annotations
 
@@ -9,36 +9,22 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from .audit import audit_manifest
-from .dependencies import (
-    DependencyAuditor,
-    build_cyclonedx_sbom,
-    load_requirements,
-)
-from .keys import KeyFileError, load_public_key, write_keypair
-from .mcp import McpServer, audit_mcp
-from .models import AuditReport, PayloadError
-from .parse import load_payload, parse_payload_bytes
-from .signing import (
-    SignatureFormatError,
-    SigningError,
-    load_signature,
-    sign_payload,
-    verify_envelope,
-    verify_payload,
-)
-from .transparency import (
-    LogIntegrityError,
-    TransparencyError,
-    TransparencyLog,
-)
-from .util import atomic_write_text, sha256_digest
+from .ast_audit import PermissionMismatchError, SkillAuditError, audit_skill_dir
+from .dependencies import DependencyAuditor, build_cyclonedx_sbom, load_requirements
+from .keys import KeyFileError, write_keypair
+from .mcp import audit_mcp
+from .models import AuditReport, PayloadError, SkillManifest
+from .parse import load_payload
+from .receipt import ReceiptError, verify_receipt_file
+from .signing import SigningError, sign_payload, verify_payload
+from .trust import TrustPolicyError, load_trust_policy
+from .typosquat import TyposquattingError
+from .util import atomic_write_text
 from .version import __version__
 
 EXIT_OK = 0
 EXIT_FINDINGS = 1
 EXIT_ERROR = 2
-DEFAULT_LOG_PATH = ".agent-supply/transparency.log"
 DEFAULT_PRIVATE_KEY = "agent-supply.key"
 DEFAULT_PUBLIC_KEY = "agent-supply.pub"
 
@@ -66,8 +52,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agent-supply",
         description=(
-            "Agent supply-chain security standard: Ed25519 signing, SBOM, "
-            "dependency audit, and Merkle transparency logs. Static only."
+            "AST policy engine and typosquatting detector for MCP/Skill supply chains. "
+            "Ed25519 is a reference implementation; production should use Sigstore/cosign."
         ),
     )
     parser.add_argument(
@@ -77,82 +63,76 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
-    keygen = subparsers.add_parser(
-        "keygen",
-        help="generate an Ed25519 key pair",
-        description="Generate a private seed key and a publishable public key.",
-    )
-    keygen.add_argument(
-        "--private-key", default=DEFAULT_PRIVATE_KEY, help="private key output path"
-    )
-    keygen.add_argument(
-        "--public-key", default=None, help="public key output path (default: .pub sibling)"
-    )
+    keygen = subparsers.add_parser("keygen", help="generate a reference Ed25519 key pair")
+    keygen.add_argument("--private-key", default=DEFAULT_PRIVATE_KEY, help="private key path")
+    keygen.add_argument("--public-key", default=None, help="public key path")
     keygen.add_argument("--force", action="store_true", help="overwrite existing key files")
     _add_json(keygen)
 
     sign = subparsers.add_parser(
         "sign",
-        help="Ed25519-sign a manifest or MCP descriptor and append to the log",
-        description="Sign exact bytes, write <payload>.sig, and append a Merkle log entry.",
+        help="sign a JSON manifest/MCP descriptor and write a local Receipt",
+        description="Sign exact bytes with Ed25519, bind publisher DID, write .sig and Receipt.",
     )
-    sign.add_argument("payload", help="manifest.json, server.json, or YAML equivalent")
+    sign.add_argument("payload", help="manifest or server JSON")
     sign.add_argument("--private-key", required=True, help="Ed25519 private key file")
-    sign.add_argument("--sig", default=None, help="signature output path (default: <payload>.sig)")
-    sign.add_argument("--log", default=DEFAULT_LOG_PATH, help="transparency log path")
-    sign.add_argument("--force", action="store_true", help="overwrite an existing signature")
+    sign.add_argument("--sig", default=None, help="signature path (default: <payload>.sig)")
+    sign.add_argument(
+        "--receipt", default=None, help="receipt path (default: <payload>.receipt.json)"
+    )
+    sign.add_argument("--force", action="store_true", help="overwrite existing .sig/receipt")
     _add_type(sign)
     _add_json(sign)
 
     verify = subparsers.add_parser(
         "verify",
-        help="verify an Ed25519 signature with a public key",
-        description="Verify exact payload bytes against a published public key.",
+        help="verify signature, publisher DID, and trust policy",
+        description="Verify exact bytes, Ed25519 envelope, publisher DID, and DID allowlist.",
     )
-    verify.add_argument("payload", help="signed manifest or MCP descriptor")
+    verify.add_argument("payload", help="signed JSON payload")
     verify.add_argument("--sig", required=True, help="path to the .sig file")
     verify.add_argument("--public-key", required=True, help="Ed25519 public key file")
+    verify.add_argument("--trust-policy", required=True, help="DID allowlist JSON")
     _add_type(verify)
     _add_json(verify)
 
+    verify_receipt = subparsers.add_parser(
+        "verify-receipt",
+        help="verify a local Receipt against its payload and trust policy",
+        description=(
+            "Validate receipt binding, publisher DID, Ed25519 signature, and DID allowlist."
+        ),
+    )
+    verify_receipt.add_argument("--receipt", required=True, help="local receipt JSON")
+    verify_receipt.add_argument("--payload", required=True, help="signed JSON payload")
+    verify_receipt.add_argument("--public-key", required=True, help="Ed25519 public key file")
+    verify_receipt.add_argument("--trust-policy", required=True, help="DID allowlist JSON")
+    _add_json(verify_receipt)
+
     audit = subparsers.add_parser(
         "audit",
-        help="audit a skill manifest or MCP server descriptor",
-        description="Static permission, MCP policy, and supply-chain metadata audit.",
+        help="code-level AST audit for a skill directory, or declaration audit for a file",
+        description=(
+            "For a directory: parse manifest.json and all Python sources, comparing AST "
+            "capabilities with declared permissions. For a file: declaration-only audit."
+        ),
     )
-    audit.add_argument("payload", help="manifest or server.json")
+    audit.add_argument("payload", help="skill directory, manifest.json, or server.json")
     _add_type(audit)
     _add_json(audit)
 
-    sbom = subparsers.add_parser(
-        "sbom",
-        help="generate a CycloneDX-style SBOM from requirements.txt",
-        description="Parse requirements.txt and emit a deterministic CycloneDX JSON SBOM.",
-    )
+    sbom = subparsers.add_parser("sbom", help="generate a CycloneDX-style SBOM")
     sbom.add_argument("requirements", help="requirements.txt")
-    sbom.add_argument("--output", default=None, help="write the SBOM to this path")
+    sbom.add_argument("--output", default=None, help="write SBOM to this path")
     _add_json(sbom)
 
     audit_deps = subparsers.add_parser(
         "audit-deps",
-        help="audit requirements.txt for dependency confusion and malicious packages",
-        description="Static dependency risk audit with a built-in malicious-package mock DB.",
+        help="typosquatting and dependency-confusion audit",
+        description="Levenshtein typosquatting detection plus index/pinning policy.",
     )
     audit_deps.add_argument("requirements", help="requirements.txt")
     _add_json(audit_deps)
-
-    verify_log = subparsers.add_parser(
-        "verify-log",
-        help="prove a signature is present in the transparency log",
-        description="Verify a Merkle inclusion proof, optionally anchored to an external root.",
-    )
-    verify_log.add_argument("--log", required=True, help="transparency log path")
-    verify_log.add_argument("--manifest", required=True, help="signed payload path")
-    verify_log.add_argument("--sig", required=True, help="signature file path")
-    verify_log.add_argument("--public-key", default=None, help="also verify the Ed25519 signature")
-    verify_log.add_argument("--root", default=None, help="externally published root hash")
-    verify_log.add_argument("--index", type=int, default=None, help="specific log index")
-    _add_json(verify_log)
 
     return parser
 
@@ -172,7 +152,7 @@ def _emit_error(command: str, json_output: bool, exc: Exception, exit_code: int)
             }
         )
     else:
-        prefix = "TAMPERED" if exit_code == EXIT_FINDINGS else "ERROR"
+        prefix = "FINDINGS" if exit_code == EXIT_FINDINGS else "ERROR"
         print(f"{prefix}: {exc}", file=sys.stderr)
     return exit_code
 
@@ -195,17 +175,13 @@ def _format_audit(report: AuditReport, path: str) -> str:
 
 
 def _cmd_keygen(args: argparse.Namespace) -> int:
-    result = write_keypair(
-        args.private_key,
-        args.public_key,
-        force=args.force,
-    )
+    result = write_keypair(args.private_key, args.public_key, force=args.force)
     if args.json_output:
         _print_json(
             {
                 "command": "keygen",
                 "ok": True,
-                "algorithm": "ed25519",
+                "algorithm": "ed25519-reference",
                 "key_id": result.private_key.key_id,
                 "private_key": str(result.private_key_path),
                 "public_key": str(result.public_key_path),
@@ -223,7 +199,7 @@ def _cmd_sign(args: argparse.Namespace) -> int:
         args.payload,
         args.private_key,
         signature_path=args.sig,
-        log_path=args.log,
+        receipt_path=args.receipt,
         payload_type=args.payload_type,
         force=args.force,
     )
@@ -232,20 +208,20 @@ def _cmd_sign(args: argparse.Namespace) -> int:
     else:
         print(f"Signed: {result.payload_path}")
         print(f"Signature: {result.signature_path}")
+        print(f"Receipt: {result.receipt_path}")
+        print(f"Publisher DID: {result.envelope.publisher_did}")
         print(f"Key ID: {result.envelope.key_id}")
         print(f"Digest: {result.envelope.digest}")
-        print(
-            f"Log: index={result.log.entry.seq} "
-            f"tree_size={result.log.tree_size} root={result.log.root_hash}"
-        )
     return EXIT_OK
 
 
 def _cmd_verify(args: argparse.Namespace) -> int:
+    policy = load_trust_policy(args.trust_policy)
     result = verify_payload(
         args.payload,
         args.sig,
         args.public_key,
+        trust_policy=policy,
         payload_type=args.payload_type,
     )
     if args.json_output:
@@ -260,15 +236,65 @@ def _cmd_verify(args: argparse.Namespace) -> int:
             }
         )
     elif result.valid:
-        print(f"OK: signature matches {args.payload}")
+        print(f"OK: signature and publisher DID verified ({result.publisher_did})")
+    else:
+        print(f"FAILED: {result.reason}")
+    return EXIT_OK if result.valid else EXIT_FINDINGS
+
+
+def _cmd_verify_receipt(args: argparse.Namespace) -> int:
+    policy = load_trust_policy(args.trust_policy)
+    result = verify_receipt_file(
+        args.receipt,
+        args.payload,
+        args.public_key,
+        policy,
+    )
+    if args.json_output:
+        _print_json(
+            {
+                "command": "verify-receipt",
+                "ok": result.valid,
+                "receipt": args.receipt,
+                "payload": args.payload,
+                **result.to_dict(),
+                "exit_code": EXIT_OK if result.valid else EXIT_FINDINGS,
+            }
+        )
+    elif result.valid:
+        print(f"OK: receipt verified ({result.receipt.publisher_did})")
     else:
         print(f"FAILED: {result.reason}")
     return EXIT_OK if result.valid else EXIT_FINDINGS
 
 
 def _cmd_audit(args: argparse.Namespace) -> int:
-    payload = load_payload(args.payload, payload_type=args.payload_type)
-    report = audit_mcp(payload) if isinstance(payload, McpServer) else audit_manifest(payload)
+    path = Path(args.payload)
+    if path.is_dir():
+        try:
+            report = audit_skill_dir(path)
+        except PermissionMismatchError as exc:
+            if args.json_output:
+                _print_json(
+                    {
+                        "command": "audit",
+                        "payload": args.payload,
+                        **exc.report.to_dict(),
+                        "mismatches": [finding.to_dict() for finding in exc.mismatches],
+                        "exit_code": EXIT_FINDINGS,
+                    }
+                )
+            else:
+                print(_format_audit(exc.report, args.payload))
+            return EXIT_FINDINGS
+    else:
+        payload = load_payload(args.payload, payload_type=args.payload_type)
+        if isinstance(payload, SkillManifest):
+            raise SkillAuditError(
+                "refusing declaration-only skill audit; pass the skill directory "
+                "so .py sources can be parsed"
+            )
+        report = audit_mcp(payload)
     if args.json_output:
         _print_json(
             {
@@ -301,7 +327,10 @@ def _cmd_sbom(args: argparse.Namespace) -> int:
 
 def _cmd_audit_deps(args: argparse.Namespace) -> int:
     requirements = load_requirements(args.requirements)
-    report = DependencyAuditor().audit(requirements, source=args.requirements)
+    try:
+        report = DependencyAuditor().audit(requirements, source=args.requirements)
+    except TyposquattingError as exc:
+        report = exc.report
     if args.json_output:
         _print_json(
             {
@@ -314,69 +343,6 @@ def _cmd_audit_deps(args: argparse.Namespace) -> int:
     else:
         print(_format_audit(report, args.requirements))
     return report.exit_code
-
-
-def _cmd_verify_log(args: argparse.Namespace) -> int:
-    manifest_path = Path(args.manifest)
-    try:
-        raw = manifest_path.read_bytes()
-    except OSError as exc:
-        raise SigningError(f"cannot read payload {manifest_path}: {exc}") from exc
-    try:
-        signature_raw = Path(args.sig).read_bytes()
-    except OSError as exc:
-        raise SignatureFormatError(f"cannot read signature {args.sig}: {exc}") from exc
-    envelope = load_signature(args.sig)
-    parse_payload_bytes(raw, source=str(manifest_path), payload_type=envelope.payload_type)
-    manifest_digest = sha256_digest(raw)
-    if envelope.digest != manifest_digest:
-        mismatch = ValueError("signature envelope digest does not match the payload")
-        return _emit_error("verify-log", args.json_output, mismatch, EXIT_FINDINGS)
-    signature_digest = sha256_digest(signature_raw)
-    log = TransparencyLog(args.log)
-    try:
-        entry = log.find(
-            manifest_digest=manifest_digest,
-            signature_digest=signature_digest,
-            index=args.index,
-        )
-        if entry is None:
-            missing = ValueError("signature is not present at the requested log index")
-            return _emit_error("verify-log", args.json_output, missing, EXIT_FINDINGS)
-        if entry.key_id != envelope.key_id:
-            mismatch = ValueError("log entry key_id does not match the signature")
-            return _emit_error("verify-log", args.json_output, mismatch, EXIT_FINDINGS)
-        inclusion = log.verify_inclusion(entry.seq, trusted_root=args.root)
-    except LogIntegrityError as exc:
-        return _emit_error("verify-log", args.json_output, exc, EXIT_FINDINGS)
-    signature_result = None
-    if args.public_key is not None:
-        public_key = load_public_key(args.public_key)
-        signature_result = verify_envelope(raw, envelope, public_key)
-    ok = inclusion.valid and (signature_result is None or signature_result.valid)
-    if args.json_output:
-        _print_json(
-            {
-                "command": "verify-log",
-                "ok": ok,
-                "manifest": args.manifest,
-                "signature_file": args.sig,
-                "inclusion": inclusion.to_dict(),
-                "signature": signature_result.to_dict() if signature_result else None,
-                "exit_code": EXIT_OK if ok else EXIT_FINDINGS,
-            }
-        )
-    else:
-        status = "VALID" if inclusion.valid else "INVALID"
-        print(f"Inclusion: {status} (index={entry.seq} tree_size={inclusion.tree_size})")
-        print(f"Root: {inclusion.root_hash}")
-        if signature_result is None:
-            print("Signature: NOT CHECKED (no --public-key)")
-        elif signature_result.valid:
-            print(f"Signature: VERIFIED ({signature_result.key_id})")
-        else:
-            print(f"Signature: INVALID ({signature_result.reason})")
-    return EXIT_OK if ok else EXIT_FINDINGS
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -395,19 +361,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_sign(args)
         if command == "verify":
             return _cmd_verify(args)
+        if command == "verify-receipt":
+            return _cmd_verify_receipt(args)
         if command == "audit":
             return _cmd_audit(args)
         if command == "sbom":
             return _cmd_sbom(args)
         if command == "audit-deps":
             return _cmd_audit_deps(args)
-        return _cmd_verify_log(args)
+        return EXIT_ERROR
     except (
         PayloadError,
         KeyFileError,
-        SignatureFormatError,
         SigningError,
-        TransparencyError,
+        ReceiptError,
+        TrustPolicyError,
+        SkillAuditError,
         OSError,
     ) as exc:
         return _emit_error(command, json_output, exc, EXIT_ERROR)

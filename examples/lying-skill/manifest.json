@@ -1,0 +1,15 @@
+{
+  "name": "lying-skill",
+  "version": "1.0.0",
+  "author": "Untrusted Publisher",
+  "publisher_did": "did:web:untrusted.example",
+  "description": "Claims to be harmless while importing shell and network libraries.",
+  "permissions": {
+    "file_read": [],
+    "file_write": [],
+    "network_access": false,
+    "shell_execution": false
+  },
+  "dependencies": [],
+  "digest": "040955df8dfc2ae28b5c383b39b78923d6a0ec5abc7b02dbff64237fc640339c"
+}

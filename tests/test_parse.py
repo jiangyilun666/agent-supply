@@ -52,48 +52,6 @@ def test_parse_json_bytes_and_bom(manifest_dict) -> None:
     assert parse_manifest_bytes(bom, source="manifest.json").name == "safe-config-reader"
 
 
-def test_parse_yaml_bytes(manifest_dict) -> None:
-    yaml_text = """
-name: safe-config-reader
-version: "1.0.0"
-author: Example Security Team
-description: Reads local configuration.
-permissions:
-  file_read:
-    - "config/*.json"
-  file_write: []
-  network_access: false
-  shell_execution: false
-dependencies:
-  - "requests==2.32.3"
-digest: null
-"""
-    manifest = parse_manifest_bytes(yaml_text.encode(), source="manifest.yaml")
-    assert manifest.dependencies == ["requests==2.32.3"]
-
-
-def test_format_detection_sniffing(manifest_dict) -> None:
-    raw_json = json.dumps(manifest_dict).encode()
-    raw_yaml = b"name: x\n"
-    assert parse_manifest_bytes(raw_json, source="manifest.txt").name == "safe-config-reader"
-    with pytest.raises(ManifestError, match="missing required"):
-        parse_manifest_bytes(raw_yaml, source="manifest.txt")
-    assert (
-        parse_manifest_bytes(raw_json, source="unknown", format="json").name == "safe-config-reader"
-    )
-
-
-def test_explicit_yaml_format_on_json_fails(manifest_dict) -> None:
-    raw = json.dumps(manifest_dict).encode()
-    with pytest.raises(PayloadError, match="invalid YAML"):
-        parse_manifest_bytes(raw, format="yaml")
-
-
-def test_unsupported_explicit_format() -> None:
-    with pytest.raises(PayloadError, match="unsupported manifest format"):
-        parse_manifest_bytes(b"{}", format="toml")
-
-
 def test_invalid_utf8() -> None:
     with pytest.raises(PayloadError, match="not valid UTF-8"):
         parse_manifest_bytes(b"\xff\xfe")
@@ -109,31 +67,17 @@ def test_duplicate_json_keys_rejected() -> None:
         parse_manifest_bytes(b'{"name": "x", "name": "y"}', source="manifest.json")
 
 
-def test_invalid_yaml_is_wrapped() -> None:
-    with pytest.raises(PayloadError, match="invalid YAML"):
-        parse_manifest_bytes(b"name:\n\tbad: 1\n", source="manifest.yaml")
-
-
-def test_load_manifest_json_and_yaml(tmp_path: Path, manifest_dict) -> None:
+def test_load_manifest_json(tmp_path: Path, manifest_dict) -> None:
     json_path = tmp_path / "manifest.json"
     json_path.write_text(json.dumps(manifest_dict), encoding="utf-8")
     assert load_manifest(json_path).name == "safe-config-reader"
 
-    yaml_path = tmp_path / "manifest.yaml"
-    yaml_path.write_text(
-        'name: "safe-config-reader"\n'
-        'version: "1.0.0"\n'
-        "author: Author\n"
-        "description: Desc\n"
-        "permissions:\n"
-        "  file_read: []\n"
-        "  file_write: []\n"
-        "  network_access: false\n"
-        "  shell_execution: false\n"
-        "dependencies: []\n",
-        encoding="utf-8",
-    )
-    assert load_manifest(yaml_path).name == "safe-config-reader"
+
+def test_yaml_is_rejected(tmp_path: Path, manifest_dict) -> None:
+    path = tmp_path / "manifest.yaml"
+    path.write_text(json.dumps(manifest_dict), encoding="utf-8")
+    with pytest.raises(ManifestError, match="YAML is not supported"):
+        load_manifest(path)
 
 
 def test_load_manifest_missing_and_directory(tmp_path: Path) -> None:
@@ -141,14 +85,6 @@ def test_load_manifest_missing_and_directory(tmp_path: Path) -> None:
         load_manifest(tmp_path / "missing.json")
     with pytest.raises(ManifestError, match="cannot read manifest"):
         load_manifest(tmp_path)
-
-
-def test_load_manifest_format_override(tmp_path: Path, manifest_dict) -> None:
-    path = tmp_path / "manifest.data"
-    path.write_text(json.dumps(manifest_dict), encoding="utf-8")
-    assert load_manifest(path, format="json").name == "safe-config-reader"
-    with pytest.raises(PayloadError, match="unsupported manifest format"):
-        load_manifest(path, format="xml")
 
 
 def test_manifest_root_must_be_mapping() -> None:
@@ -292,6 +228,15 @@ def test_error_messages_include_source(manifest_dict) -> None:
         parse_manifest(manifest_dict, source="unit-test.json")
 
 
+def test_publisher_did_is_required_and_validated(manifest_dict) -> None:
+    del manifest_dict["publisher_did"]
+    with pytest.raises(ManifestError, match="publisher_did"):
+        parse_manifest(manifest_dict)
+    manifest_dict["publisher_did"] = "not-a-did"
+    with pytest.raises(ManifestError, match="publisher_did"):
+        parse_manifest(manifest_dict)
+
+
 def test_parse_mcp_payload_and_detection(mcp_server_dict) -> None:
     raw = json.dumps(mcp_server_dict).encode()
     payload = parse_payload_bytes(raw, source="server.json")
@@ -322,19 +267,19 @@ def test_ambiguous_payload_is_rejected(manifest_dict, mcp_server_dict) -> None:
         parse_payload(ambiguous)
 
 
-def test_parse_mcp_yaml_and_load_payload(tmp_path: Path, mcp_server_dict) -> None:
-    yaml_text = f"""
-$schema: "{mcp_server_dict["$schema"]}"
-name: acme/safe-ops
-version: "1.0.0"
-description: Safe MCP demo.
-tools: []
-"""
-    path = tmp_path / "server.yaml"
-    path.write_text(yaml_text, encoding="utf-8")
+def test_load_mcp_json_payload(tmp_path: Path, mcp_server_dict) -> None:
+    path = tmp_path / "server.json"
+    path.write_text(json.dumps(mcp_server_dict), encoding="utf-8")
     payload = load_payload(path)
     assert isinstance(payload, McpServer)
-    assert payload.tools == ()
+    assert payload.publisher_did == "did:web:example.com:acme-safe-ops"
+
+
+def test_load_payload_rejects_yaml_suffix(tmp_path: Path) -> None:
+    path = tmp_path / "server.yaml"
+    path.write_text("{}", encoding="utf-8")
+    with pytest.raises(PayloadError, match="YAML is not supported"):
+        load_payload(path)
 
 
 def test_load_payload_missing_and_invalid_type(tmp_path: Path) -> None:

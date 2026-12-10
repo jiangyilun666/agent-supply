@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -84,3 +85,7 @@ def atomic_write_bytes(path: str | Path, data: bytes, *, mode: int = 0o644) -> P
 
 def atomic_write_text(path: str | Path, text: str, *, mode: int = 0o644) -> Path:
     return atomic_write_bytes(path, text.encode("utf-8"), mode=mode)
+
+
+def utc_timestamp() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")

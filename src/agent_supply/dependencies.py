@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import parse_qs, quote, urlsplit
 
 from .models import AuditFinding, AuditReport, PayloadError
+from .typosquat import POPULAR_PACKAGES, TyposquattingError, detect_typosquats
 from .util import canonical_json
 from .version import __version__
 
@@ -21,13 +22,6 @@ DEFAULT_PRIVATE_PREFIXES = (
     "enterprise-",
     "acme-",
 )
-KNOWN_MALICIOUS_PACKAGES: dict[str, str] = {
-    "reqeusts": "typosquat of 'requests'",
-    "colourama": "typosquat of 'colorama'",
-    "python-sqlite": "known malicious package (mock advisory DB)",
-    "django-requests": "dependency-confusion lure (mock advisory DB)",
-    "agent-utils-pro": "fake agent package (mock advisory DB)",
-}
 _NAME_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?\Z")
 _EXTRAS_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 _SPEC_RE = re.compile(r"(===|==|~=|!=|<=|>=|<|>)\s*([A-Za-z0-9][A-Za-z0-9.*+!_-]*)\Z")
@@ -515,11 +509,8 @@ def _confusion_risk(requirements: RequirementSet, dependency: Dependency) -> boo
 
 
 class DependencyAuditor:
-    def __init__(self, malicious: dict[str, str] | None = None) -> None:
-        self.malicious = {
-            _normalize_name(name): reason
-            for name, reason in (malicious or KNOWN_MALICIOUS_PACKAGES).items()
-        }
+    def __init__(self, *, whitelist: tuple[str, ...] = POPULAR_PACKAGES) -> None:
+        self.whitelist = whitelist
 
     def audit(self, requirements: RequirementSet, *, source: str = "<requirements>") -> AuditReport:
         findings: list[AuditFinding] = []
@@ -538,16 +529,6 @@ class DependencyAuditor:
                 )
             else:
                 seen[key] = index
-            malicious_reason = self.malicious.get(dependency.normalized_name)
-            if malicious_reason is not None:
-                findings.append(
-                    AuditFinding(
-                        "error",
-                        "known-malicious-package",
-                        f"matches the built-in malicious package DB: {malicious_reason}",
-                        field,
-                    )
-                )
             if _confusion_risk(requirements, dependency):
                 findings.append(
                     AuditFinding(
@@ -602,22 +583,39 @@ class DependencyAuditor:
                         field,
                     )
                 )
+        matches = detect_typosquats(
+            (dependency.name for dependency in requirements.dependencies),
+            whitelist=self.whitelist,
+        )
+        for match in matches:
+            findings.append(
+                AuditFinding(
+                    "error",
+                    "typosquatting",
+                    f"probable typosquat of '{match.popular_package}' "
+                    f"(Levenshtein distance {match.distance})",
+                    f"dependencies[{match.dependency}]",
+                )
+            )
         if not findings:
             findings.append(
                 AuditFinding(
                     "info",
                     "dependency-policy-clean",
-                    "no dependency-confusion, known-malicious, or pinning issues detected",
+                    "no typosquatting, dependency-confusion, or pinning issues detected",
                 )
             )
         severity_rank = {"error": 0, "warning": 1, "info": 2}
         findings.sort(key=lambda item: (severity_rank[item.severity], item.code, item.field))
-        return AuditReport(
+        report = AuditReport(
             subject_type="requirements",
             name=source,
             version="",
             findings=tuple(findings),
         )
+        if matches:
+            raise TyposquattingError(matches, report)
+        return report
 
 
 def _purl(dependency: Dependency) -> str:
@@ -755,7 +753,6 @@ def sbom_for_file(path: str | Path) -> dict[str, Any]:
 
 __all__ = [
     "DEFAULT_PRIVATE_PREFIXES",
-    "KNOWN_MALICIOUS_PACKAGES",
     "Dependency",
     "DependencyAuditor",
     "DependencyParseError",

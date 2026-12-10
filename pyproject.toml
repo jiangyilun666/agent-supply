@@ -4,13 +4,22 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-supply"
-version = "3.0.0"
-description = "Agent supply-chain standard: Ed25519 signing, SBOM, dependency audit, and Merkle transparency logs"
+version = "4.0.0"
+description = "MCP/Skill AST policy engine, typosquatting detector, DID trust, and local Receipts"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "agent-supply contributors" }]
-keywords = ["ai-agent", "security", "supply-chain", "manifest", "audit", "signing"]
+keywords = [
+  "ai-agent",
+  "mcp",
+  "supply-chain",
+  "ast",
+  "typosquatting",
+  "sbom",
+  "sigstore",
+  "did",
+]
 dependencies = []
 classifiers = [
   "Programming Language :: Python :: 3",

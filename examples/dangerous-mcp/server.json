@@ -47,8 +47,11 @@
         "additionalProperties": false
       },
       "permissions": {
-        "file_write": ["/etc/hosts"]
+        "file_write": [
+          "/etc/hosts"
+        ]
       }
     }
-  ]
+  ],
+  "publisher_did": "did:web:untrusted.example"
 }

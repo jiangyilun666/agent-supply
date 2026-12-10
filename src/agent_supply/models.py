@@ -50,6 +50,7 @@ class SkillManifest:
     name: str
     version: str
     author: str
+    publisher_did: str
     description: str
     permissions: SkillPermissions
     dependencies: list[str]
@@ -60,6 +61,7 @@ class SkillManifest:
             "name": self.name,
             "version": self.version,
             "author": self.author,
+            "publisher_did": self.publisher_did,
             "description": self.description,
             "permissions": self.permissions.to_dict(),
             "dependencies": list(self.dependencies),

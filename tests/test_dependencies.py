@@ -5,7 +5,6 @@ from pathlib import Path
 import pytest
 
 from agent_supply.dependencies import (
-    KNOWN_MALICIOUS_PACKAGES,
     DependencyAuditor,
     DependencyParseError,
     DependencyParser,
@@ -14,6 +13,11 @@ from agent_supply.dependencies import (
     is_public_index,
     load_requirements,
     sbom_for_file,
+)
+from agent_supply.typosquat import (
+    TyposquattingError,
+    find_typosquat,
+    levenshtein_distance,
 )
 
 
@@ -243,14 +247,17 @@ def test_public_index_detection() -> None:
 
 def test_dependency_audit_findings(requirements_text: str) -> None:
     requirements = DependencyParser().parse_text(requirements_text)
-    report = DependencyAuditor().audit(requirements, source="requirements.txt")
+    with pytest.raises(TyposquattingError) as excinfo:
+        DependencyAuditor().audit(requirements, source="requirements.txt")
+    report = excinfo.value.report
     codes = {finding.code for finding in report.findings}
     assert report.exit_code == 1
     assert "dependency-confusion" in codes
-    assert "known-malicious-package" in codes
+    assert "typosquatting" in codes
     assert "external-dependency" in codes
     assert "unpinned-dependency" in codes
     assert report.to_dict()["subject"]["type"] == "requirements"
+    assert excinfo.value.matches[0].dependency == "reqeusts"
 
 
 def test_dependency_audit_private_internal_index_is_clean() -> None:
@@ -278,15 +285,17 @@ def test_dependency_no_index_without_url() -> None:
     assert any(f.code == "no-index-without-url" for f in report.findings)
 
 
-def test_dependency_known_malicious_and_custom_db() -> None:
+def test_typosquat_detection() -> None:
+    assert levenshtein_distance("reqeusts", "requests") == 2
+    assert find_typosquat("reqeusts") is not None
+    assert find_typosquat("reqeusts").popular_package == "requests"  # type: ignore[union-attr]
+    assert find_typosquat("colourama").popular_package == "colorama"  # type: ignore[union-attr]
+    assert find_typosquat("requests") is None
+    assert find_typosquat("totally-unrelated-package-name") is None
     requirements = DependencyParser().parse_text("reqeusts==1.0.0\n")
-    report = DependencyAuditor().audit(requirements)
-    assert any(f.code == "known-malicious-package" for f in report.findings)
-    custom = DependencyAuditor({"evil-pkg": "custom advisory"}).audit(
-        DependencyParser().parse_text("evil-pkg==1.0\n")
-    )
-    assert any(f.code == "known-malicious-package" for f in custom.findings)
-    assert "reqeusts" in KNOWN_MALICIOUS_PACKAGES
+    with pytest.raises(TyposquattingError) as excinfo:
+        DependencyAuditor().audit(requirements)
+    assert any(f.code == "typosquatting" for f in excinfo.value.report.findings)
 
 
 def test_dependency_duplicate_and_editable_and_hashes() -> None:
@@ -350,9 +359,12 @@ def test_sbom_direct_and_private_components() -> None:
     assert requirements.dependencies[0].editable is True
 
 
-def test_file_helpers(tmp_path: Path, requirements_text: str) -> None:
+def test_file_helpers(tmp_path: Path) -> None:
     path = tmp_path / "requirements.txt"
-    path.write_text(requirements_text, encoding="utf-8")
+    path.write_text(
+        "--index-url https://internal.example/simple\nrequests==2.32.3\n",
+        encoding="utf-8",
+    )
     assert load_requirements(path).dependencies
     assert audit_requirements_file(path).subject_type == "requirements"
     assert sbom_for_file(path)["bomFormat"] == "CycloneDX"
