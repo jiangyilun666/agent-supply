@@ -296,6 +296,8 @@ def test_audit_deps_and_sbom(tmp_path: Path, requirements_text: str, capsys) -> 
     assert "unknown-package-baseline" in capsys.readouterr().out
     assert main(["audit-deps", str(unknown), "--ignore-unknown"]) == EXIT_OK
     assert "unknown-package-baseline" not in capsys.readouterr().out
+    assert main(["audit-deps", str(unknown), "--fail-on-unknown"]) == EXIT_FINDINGS
+    assert "unknown-package-baseline" in capsys.readouterr().out
 
     assert main(["sbom", str(requirements)]) == EXIT_OK
     sbom = json.loads(capsys.readouterr().out)
@@ -422,7 +424,7 @@ def test_argparse_help_and_main_module(monkeypatch, capsys) -> None:
     assert main(["--help"]) == EXIT_OK
     assert "audit" in capsys.readouterr().out
     assert main(["--version"]) == EXIT_OK
-    assert "4.1.0" in capsys.readouterr().out
+    assert "4.2.0" in capsys.readouterr().out
     assert main(["unknown"]) == EXIT_ERROR
 
     monkeypatch.setattr(sys, "argv", ["agent-supply", "--version"])

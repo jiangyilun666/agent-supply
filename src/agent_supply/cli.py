@@ -132,10 +132,16 @@ def build_parser() -> argparse.ArgumentParser:
         description="Levenshtein typosquatting detection plus index/pinning policy.",
     )
     audit_deps.add_argument("requirements", help="requirements.txt")
-    audit_deps.add_argument(
+    unknown = audit_deps.add_mutually_exclusive_group()
+    unknown.add_argument(
         "--ignore-unknown",
         action="store_true",
         help="suppress unknown-package-baseline warnings",
+    )
+    unknown.add_argument(
+        "--fail-on-unknown",
+        action="store_true",
+        help="treat packages outside the baseline as errors (strict CI gate)",
     )
     _add_json(audit_deps)
 
@@ -337,6 +343,7 @@ def _cmd_audit_deps(args: argparse.Namespace) -> int:
             requirements,
             source=args.requirements,
             ignore_unknown=args.ignore_unknown,
+            fail_on_unknown=args.fail_on_unknown,
         )
     except TyposquattingError as exc:
         report = exc.report

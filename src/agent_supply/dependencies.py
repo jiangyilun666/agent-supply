@@ -523,6 +523,7 @@ class DependencyAuditor:
         *,
         source: str = "<requirements>",
         ignore_unknown: bool = False,
+        fail_on_unknown: bool = False,
     ) -> AuditReport:
         findings: list[AuditFinding] = []
         seen: dict[tuple[str, str, str | None], int] = {}
@@ -598,16 +599,17 @@ class DependencyAuditor:
             (dependency.name for dependency in requirements.dependencies),
             whitelist=self.whitelist,
         )
-        if not ignore_unknown:
+        if not ignore_unknown or fail_on_unknown:
             warned: set[str] = set()
             for index, dependency in enumerate(requirements.dependencies):
                 if dependency.normalized_name in warned:
                     continue
                 if not is_known_package(dependency.name, whitelist=self.whitelist):
                     warned.add(dependency.normalized_name)
+                    severity = "error" if fail_on_unknown else "warning"
                     findings.append(
                         AuditFinding(
-                            "warning",
+                            severity,
                             "unknown-package-baseline",
                             f"package '{dependency.name}' is not in the baseline, "
                             "typosquatting check skipped",
@@ -769,9 +771,16 @@ def load_requirements(path: str | Path) -> RequirementSet:
     return DependencyParser().parse_file(path)
 
 
-def audit_requirements_file(path: str | Path, *, ignore_unknown: bool = False) -> AuditReport:
+def audit_requirements_file(
+    path: str | Path, *, ignore_unknown: bool = False, fail_on_unknown: bool = False
+) -> AuditReport:
     requirements = load_requirements(path)
-    return DependencyAuditor().audit(requirements, source=str(path), ignore_unknown=ignore_unknown)
+    return DependencyAuditor().audit(
+        requirements,
+        source=str(path),
+        ignore_unknown=ignore_unknown,
+        fail_on_unknown=fail_on_unknown,
+    )
 
 
 def sbom_for_file(path: str | Path) -> dict[str, Any]:

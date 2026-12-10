@@ -389,3 +389,13 @@ def test_file_helpers(tmp_path: Path) -> None:
     assert load_requirements(path).dependencies
     assert audit_requirements_file(path).subject_type == "requirements"
     assert sbom_for_file(path)["bomFormat"] == "CycloneDX"
+
+
+def test_unknown_package_fails_in_strict_mode() -> None:
+    requirements = DependencyParser().parse_text("totally-unrelated-package-name==1.0\n")
+    report = DependencyAuditor().audit(requirements, fail_on_unknown=True)
+    finding = next(
+        item for item in report.findings if item.code == "unknown-package-baseline"
+    )
+    assert finding.severity == "error"
+    assert report.exit_code == 1

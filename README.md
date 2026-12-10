@@ -1,4 +1,4 @@
-# agent-supply V4.1.0
+# agent-supply V4.2.0
 
 **MCP/Skill supply-chain AST policy engine, typosquatting detector, and sandbox policy hint generator.**
 
@@ -61,6 +61,14 @@ shipping as `reqeusts`. V4 moves the enforcement boundary:
  JSON payload ──────▶ Ed25519 signature + publisher DID ──▶ trust policy
                     └▶ local Receipt (Rekor integration external)
 ```
+
+## V4.2 additions
+
+- `audit-deps --fail-on-unknown` makes unknown packages a CI error (exit `1`),
+  while `--ignore-unknown` remains the explicit opt-out.
+- `sandbox_policy_hint` is now consumed by `agent-sandbox.load_policy_from_hint()`
+  and documented as a cross-component schema in `agent-deal/SPEC.md`.
+- Added `SECURITY.md`, `CHANGELOG.md`, and `KNOWN_ISSUES.md`.
 
 ## V4.1 additions
 
@@ -148,7 +156,7 @@ agent-supply verify <payload.json> --sig SIG --public-key KEY --trust-policy POL
 agent-supply verify-receipt --receipt RECEIPT --payload PAYLOAD --public-key KEY --trust-policy POLICY [--json]
 agent-supply audit <skill-directory|server.json> [--type TYPE] [--json]
 agent-supply sbom <requirements.txt> [--output PATH] [--json]
-agent-supply audit-deps <requirements.txt> [--ignore-unknown] [--json]
+agent-supply audit-deps <requirements.txt> [--ignore-unknown | --fail-on-unknown] [--json]
 ```
 
 | Command | `0` | `1` | `2` |
@@ -265,7 +273,8 @@ If a dependency is not in the baseline and is **not** an obvious typosquat,
 
 This is shown in text and JSON, so an unknown package cannot quietly get a green
 light. Pass `--ignore-unknown` only when you intentionally accept an external
-package namespace.
+package namespace. For a strict CI gate, pass `--fail-on-unknown`: the same
+finding becomes an error and `audit-deps` exits `1`.
 
 Dependency-confusion checks remain source-aware: private-looking names
 (`internal-*`, `corp-*`, `private-*`, `company-*`, `enterprise-*`, `acme-*`)
