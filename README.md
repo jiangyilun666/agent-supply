@@ -1,4 +1,4 @@
-# agent-supply V4.1
+# agent-supply V4.1.0
 
 **MCP/Skill supply-chain AST policy engine, typosquatting detector, and sandbox policy hint generator.**
 
@@ -10,6 +10,33 @@
 > **Transparency logs are external.** This project no longer implements a
 > custom Merkle log. Integrate **Sigstore Rekor** for public transparency. The
 > tool only generates and locally verifies a standard **Receipt**.
+
+## Non-goals
+
+- **Does not execute skill code.** The AST audit parses source; it never imports
+  or runs the skill.
+- **Does not replace a runtime sandbox.** It produces findings and a
+  `sandbox_policy_hint`; enforcement must happen in `agent-sandbox` or the host.
+- **Not a real-time vulnerability or package database.** The baseline is a
+  curated snapshot, not a live PyPI/MCP advisory feed.
+
+## Limitations
+
+- **Static AST is incomplete.** Dynamic imports, `importlib`, `eval`/`exec`,
+  generated code, reflection, native extensions, and obfuscated shell payloads
+  are not fully analyzable. Unknown `open` modes are treated conservatively as
+  read+write, but this is still static analysis.
+- **The package baseline drifts.** `popular_packages.py` currently contains 568
+  curated AI/MCP/PyPI names. A package absent from it produces an
+  `unknown-package-baseline` warning unless `--ignore-unknown` is passed; the
+  baseline must be reviewed and updated as the ecosystem changes.
+- **Cryptography and transparency are reference/local.** Ed25519 is pure Python
+  and not constant-time; Receipts are verified locally, and public transparency
+  requires submitting the Receipt to Sigstore Rekor or a SCITT service.
+- **MCP coverage is declaration-level.** `server.json` is checked as a tool/
+  permission declaration; the audit does not map an MCP implementation's code
+  unless the skill is provided as a directory with `manifest.json` and `.py`
+  sources.
 
 V3 audited declarations: it read a manifest and believed it. That threat model
 was wrong. A poisoned skill can declare `shell_execution: false` and still
