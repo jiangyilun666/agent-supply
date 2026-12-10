@@ -71,6 +71,13 @@ def _read_payload(path: Path) -> bytes:
         raise SigningError(f"cannot read payload {path}: {exc}") from exc
 
 
+def _safe_exists(path: Path) -> bool:
+    try:
+        return path.exists()
+    except OSError:
+        return False
+
+
 def _check_manifest_digest(payload: Payload) -> None:
     if (
         isinstance(payload, SkillManifest)
@@ -100,9 +107,9 @@ def sign_payload(
     target_receipt = (
         Path(receipt_path) if receipt_path is not None else default_receipt_path(payload_file)
     )
-    if not force and target_signature.exists():
+    if not force and _safe_exists(target_signature):
         raise SigningError(f"refusing to overwrite existing signature: {target_signature}")
-    if not force and target_receipt.exists():
+    if not force and _safe_exists(target_receipt):
         raise SigningError(f"refusing to overwrite existing receipt: {target_receipt}")
     raw = _read_payload(payload_file)
     payload: Payload = parse_payload_bytes(raw, source=str(payload_file), payload_type=payload_type)
@@ -111,8 +118,8 @@ def sign_payload(
     private_key = load_private_key(private_key_path)
     envelope = create_envelope(raw, private_key, selected_type, payload.publisher_did)
     receipt = build_receipt(raw, envelope)
-    signature_backup = target_signature.read_bytes() if target_signature.exists() else None
-    receipt_backup = target_receipt.read_bytes() if target_receipt.exists() else None
+    signature_backup = target_signature.read_bytes() if _safe_exists(target_signature) else None
+    receipt_backup = target_receipt.read_bytes() if _safe_exists(target_receipt) else None
     try:
         write_signature(target_signature, envelope)
         write_receipt(target_receipt, receipt)
