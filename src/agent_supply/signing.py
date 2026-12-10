@@ -125,12 +125,14 @@ def sign_payload(
         write_receipt(target_receipt, receipt)
     except BaseException:
         if signature_backup is None:
-            target_signature.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                target_signature.unlink(missing_ok=True)
         else:
             with contextlib.suppress(OSError):
                 atomic_write_bytes(target_signature, signature_backup, mode=0o644)
         if receipt_backup is None:
-            target_receipt.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                target_receipt.unlink(missing_ok=True)
         else:
             with contextlib.suppress(OSError):
                 atomic_write_bytes(target_receipt, receipt_backup, mode=0o644)
