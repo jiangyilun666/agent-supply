@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-supply"
-version = "4.0.0"
-description = "MCP/Skill AST policy engine, typosquatting detector, DID trust, and local Receipts"
+version = "4.1.0"
+description = "MCP/Skill AST policy engine, typosquatting detection, sandbox policy hints, and Ed25519 reference signing"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }

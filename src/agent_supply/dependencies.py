@@ -10,7 +10,12 @@ from typing import Any
 from urllib.parse import parse_qs, quote, urlsplit
 
 from .models import AuditFinding, AuditReport, PayloadError
-from .typosquat import POPULAR_PACKAGES, TyposquattingError, detect_typosquats
+from .typosquat import (
+    POPULAR_PACKAGES,
+    TyposquattingError,
+    detect_typosquats,
+    is_known_package,
+)
 from .util import canonical_json
 from .version import __version__
 
@@ -512,7 +517,13 @@ class DependencyAuditor:
     def __init__(self, *, whitelist: tuple[str, ...] = POPULAR_PACKAGES) -> None:
         self.whitelist = whitelist
 
-    def audit(self, requirements: RequirementSet, *, source: str = "<requirements>") -> AuditReport:
+    def audit(
+        self,
+        requirements: RequirementSet,
+        *,
+        source: str = "<requirements>",
+        ignore_unknown: bool = False,
+    ) -> AuditReport:
         findings: list[AuditFinding] = []
         seen: dict[tuple[str, str, str | None], int] = {}
         for index, dependency in enumerate(requirements.dependencies):
@@ -587,6 +598,22 @@ class DependencyAuditor:
             (dependency.name for dependency in requirements.dependencies),
             whitelist=self.whitelist,
         )
+        if not ignore_unknown:
+            warned: set[str] = set()
+            for index, dependency in enumerate(requirements.dependencies):
+                if dependency.normalized_name in warned:
+                    continue
+                if not is_known_package(dependency.name, whitelist=self.whitelist):
+                    warned.add(dependency.normalized_name)
+                    findings.append(
+                        AuditFinding(
+                            "warning",
+                            "unknown-package-baseline",
+                            f"package '{dependency.name}' is not in the baseline, "
+                            "typosquatting check skipped",
+                            f"dependencies[{index}]",
+                        )
+                    )
         for match in matches:
             findings.append(
                 AuditFinding(
@@ -742,9 +769,9 @@ def load_requirements(path: str | Path) -> RequirementSet:
     return DependencyParser().parse_file(path)
 
 
-def audit_requirements_file(path: str | Path) -> AuditReport:
+def audit_requirements_file(path: str | Path, *, ignore_unknown: bool = False) -> AuditReport:
     requirements = load_requirements(path)
-    return DependencyAuditor().audit(requirements, source=str(path))
+    return DependencyAuditor().audit(requirements, source=str(path), ignore_unknown=ignore_unknown)
 
 
 def sbom_for_file(path: str | Path) -> dict[str, Any]:

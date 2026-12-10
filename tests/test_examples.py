@@ -73,4 +73,4 @@ def test_run_demos_script_exit_zero() -> None:
         check=False,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
-    assert "All demo exit codes match the V4 contract" in completed.stdout
+    assert "All demo exit codes match the V4.1 contract" in completed.stdout

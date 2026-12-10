@@ -14,6 +14,7 @@ from agent_supply.envelope import (
 )
 from agent_supply.keys import load_private_key, load_public_key, write_keypair
 from agent_supply.receipt import (
+    TRANSPARENCY_LOG_HINT,
     Receipt,
     ReceiptError,
     build_receipt,
@@ -186,6 +187,9 @@ def test_receipt_serialization_and_validation(
     path = payload_writer(manifest_dict)
     result = sign_payload(path, keypair.private_key_path)
     assert load_receipt(result.receipt_path) == result.receipt
+    assert (
+        result.receipt.to_dict()["transparency"]["transparency_log_hint"] == TRANSPARENCY_LOG_HINT
+    )
     assert Receipt.from_dict(result.receipt.to_dict()) == result.receipt
     with pytest.raises(ReceiptError, match="unknown"):
         Receipt.from_dict({**result.receipt.to_dict(), "extra": 1})

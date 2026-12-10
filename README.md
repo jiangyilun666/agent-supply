@@ -1,6 +1,6 @@
-# agent-supply V4
+# agent-supply V4.1
 
-**MCP/Skill supply-chain AST policy engine and typosquatting detector.**
+**MCP/Skill supply-chain AST policy engine, typosquatting detector, and sandbox policy hint generator.**
 
 > **WARNING — reference cryptography only.** The Ed25519 implementation in this
 > repository is for tests, offline verification, and protocol reference. For
@@ -35,13 +35,26 @@ shipping as `reqeusts`. V4 moves the enforcement boundary:
                     └▶ local Receipt (Rekor integration external)
 ```
 
+## V4.1 additions
+
+- AI/MCP ecosystem baseline expanded to 568 packages, including `crewai`,
+  `langchain-core`, `llama-index`, and known `mcp-server-*` packages.
+- Affix-squat detection catches `langchain-core-mcp`, `mcp-*`, `*-ai`,
+  `*-sdk`, `*-server`, and similar imitation patterns.
+- Unknown packages now produce an explicit `unknown-package-baseline` warning
+  unless `--ignore-unknown` is passed.
+- `AuditReport.sandbox_policy_hint` emits a least-privilege `agent-sandbox`
+  policy hint from manifest declarations and AST findings.
+- Trust policies support `expires_at`; expired allowlists reject verification.
+- Receipts include `transparency_log_hint` for Rekor/SCITT submission.
+
 ## What changed in V4
 
 | V3 | V4 |
 | --- | --- |
 | Manifest-only permission audit | **AST reads every `.py` file in a skill directory** |
 | `shell_execution: false` trusted | Imports/calls in source are compared with declarations |
-| 5-package malicious blacklist | **Levenshtein typosquatting over a 500-package baseline** |
+| 5-package malicious blacklist | **Levenshtein + affix-squat detection over a 500+ package AI/MCP baseline** |
 | Custom Merkle transparency log | **Removed; Receipt + Sigstore Rekor integration point** |
 | Self-asserted signer identity | **Mandatory `publisher_did` + `--trust-policy` allowlist** |
 | YAML subset parser | **JSON only**, eliminating parser differentials |
@@ -108,7 +121,7 @@ agent-supply verify <payload.json> --sig SIG --public-key KEY --trust-policy POL
 agent-supply verify-receipt --receipt RECEIPT --payload PAYLOAD --public-key KEY --trust-policy POLICY [--json]
 agent-supply audit <skill-directory|server.json> [--type TYPE] [--json]
 agent-supply sbom <requirements.txt> [--output PATH] [--json]
-agent-supply audit-deps <requirements.txt> [--json]
+agent-supply audit-deps <requirements.txt> [--ignore-unknown] [--json]
 ```
 
 | Command | `0` | `1` | `2` |
@@ -118,7 +131,7 @@ agent-supply audit-deps <requirements.txt> [--json]
 | `sign` | signed + Receipt written | — | key, payload, write, or overwrite failure |
 | `verify` | signature, DID, policy, digest valid | tampered / wrong key / denied DID | malformed signature/key/payload/policy |
 | `verify-receipt` | Receipt binding + signature + DID valid | receipt tampered / denied DID | malformed receipt/payload/key/policy |
-| `audit-deps` | no errors | typosquatting/confusion/pinning errors | parse error |
+| `audit-deps` | no errors (warnings allowed) | typosquatting/confusion/pinning errors | parse error |
 | `sbom` | SBOM emitted | — | parse error |
 | `keygen` | keys written | — | existing file/permission failure |
 
@@ -168,6 +181,30 @@ permission itself remains an error under the declaration audit. An audit only
 passes when the code is consistent **and** the declared policy is not
 inherently dangerous.
 
+### Sandbox policy hint
+
+`audit_skill_dir` adds a `sandbox_policy_hint` to its `AuditReport` (and to the
+report attached to `PermissionMismatchError`). It is a machine-readable starting
+point for `agent-sandbox`:
+
+```json
+{
+  "version": 1,
+  "source": "manifest+ast",
+  "filesystem": {
+    "read_only": ["config/*.json"],
+    "write": []
+  },
+  "network": {"enabled": false},
+  "shell": {"enabled": false},
+  "denied_capabilities": []
+}
+```
+
+`denied_capabilities` contains AST-detected capabilities that the manifest did
+not declare. A downstream sandbox should deny those and enforce the declared
+read/write paths. This is a hint, not a universal policy format.
+
 AST auditing is a static heuristic. It cannot see `__import__`, dynamically
 generated code, native extensions, or shell execution hidden in a subprocess
 payload. Unknown `open` modes are treated conservatively as read+write.
@@ -175,17 +212,33 @@ payload. Unknown `open` modes are treated conservatively as read+write.
 ## 2. Typosquatting detection: `typosquat.py`
 
 There is no hardcoded five-package blacklist. `POPULAR_PACKAGES` contains a
-curated **500-package baseline** of common PyPI projects and MCP/agent SDKs.
-For each dependency not in the baseline, a hand-written dynamic-programming
-Levenshtein distance is computed:
+curated **500+ package baseline** of common PyPI projects plus AI/MCP ecosystem
+packages (`langchain`, `langchain-core`, `openai`, `anthropic`, `mcp`,
+`llama-index`, `crewai`, `fastmcp`, `mcp-server-filesystem`, `mcp-server-git`,
+etc.). For each dependency not in the baseline, a hand-written dynamic-
+programming Levenshtein distance is computed:
 
 - distance `1` for names shorter than 6 characters;
 - distance `1–2` for longer names (so `reqeusts` → `requests` is caught);
-- exact baseline names are never flagged;
-- unrelated names are ignored.
+- an affix-squat heuristic catches `langchain-core-mcp` → `langchain-core`,
+  `mcp-*` prefixed imitations, and `*-ai`/`*-sdk`/`*-server` suffixes;
+- exact baseline names are never flagged.
 
 On a match, `DependencyAuditor` raises `TyposquattingError` and exits `1`.
 `--json` includes the full audit report.
+
+### Unknown baseline is never silent
+
+If a dependency is not in the baseline and is **not** an obvious typosquat,
+`audit-deps` emits:
+
+```text
+[WARNING] unknown-package-baseline: package 'xxx' is not in the baseline, typosquatting check skipped
+```
+
+This is shown in text and JSON, so an unknown package cannot quietly get a green
+light. Pass `--ignore-unknown` only when you intentionally accept an external
+package namespace.
 
 Dependency-confusion checks remain source-aware: private-looking names
 (`internal-*`, `corp-*`, `private-*`, `company-*`, `enterprise-*`, `acme-*`)
@@ -207,13 +260,17 @@ envelope. `verify` requires a trust policy:
   "version": 1,
   "allowed_dids": [
     "did:web:example.com:safe-config-reader"
-  ]
+  ],
+  "expires_at": "2030-01-01T00:00:00Z"
 }
 ```
 
-Verification fails (exit `1`) if the cryptographic signature is valid but the
-publisher DID is not in the policy. This prevents an account/key takeover from
-silently replacing a trusted publisher with a different identity.
+`expires_at` is optional; when present, an expired allowlist causes verification
+to fail (exit `1`) even if the signature is cryptographically valid. The field
+must be an ISO 8601 timestamp with an explicit timezone. Verification fails
+(exit `1`) if the cryptographic signature is valid but the publisher DID is not
+in the policy. This prevents an account/key takeover from silently replacing a
+trusted publisher with a different identity.
 
 ## 4. Signing, Receipts, and Sigstore
 
@@ -248,7 +305,8 @@ The Receipt is a local, self-contained JSON object:
   "transparency": {
     "provider": "sigstore-rekor",
     "integrated": false,
-    "note": "Publish this receipt and its signature to Sigstore Rekor for external transparency."
+    "note": "Publish this receipt and its signature to Sigstore Rekor for external transparency.",
+    "transparency_log_hint": "Submit this to Sigstore Rekor or a SCITT transparency service"
   }
 }
 ```
@@ -303,7 +361,11 @@ graph. It parses direct requirements only and does not contact PyPI.
 - AST analysis is incomplete by nature: dynamic imports, generated code,
   native code, and obfuscated shell payloads may evade it.
 - Static typosquatting detection can produce false positives/negatives. The
-  500-package baseline is a curated popularity snapshot, not a live feed.
+  500+ package baseline is a curated popularity snapshot, not a live feed.
+- **Static AST cannot intercept dynamically generated or reflective calls
+  (such as `importlib`); production environments must rely on agent-sandbox
+  runtime interception.**
+- 静态 AST 无法拦截动态生成或反射调用（如 importlib），生产环境必须依赖 agent-sandbox 的运行时拦截。
 - Receipt generation is local. Without Rekor (or an equivalent external
   witness), the Receipt cannot prove global transparency or non-equivocation.
 - A trust policy is only as strong as its distribution and review process.

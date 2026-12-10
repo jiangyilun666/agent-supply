@@ -2,5 +2,6 @@
   "version": 1,
   "allowed_dids": [
     "did:web:example.com:safe-config-reader"
-  ]
+  ],
+  "expires_at": "2030-01-01T00:00:00Z"
 }

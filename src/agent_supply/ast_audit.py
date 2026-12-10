@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .audit import audit_manifest
-from .models import AuditFinding, AuditReport, SkillManifest
+from .models import AuditFinding, AuditReport, SandboxPolicyHint, SkillManifest
 from .parse import load_manifest
 
 _SKIP_DIRS = frozenset(
@@ -324,6 +324,34 @@ def _find_capabilities(root: Path, files: list[Path]) -> dict[str, _Capability]:
     return capabilities
 
 
+def _capability_allowed(manifest: SkillManifest, capability_name: str) -> bool:
+    return {
+        "shell": manifest.permissions.shell_execution,
+        "network": manifest.permissions.network_access,
+        "file_write": bool(manifest.permissions.file_write),
+        "file_read": bool(manifest.permissions.file_read),
+    }[capability_name]
+
+
+def _sandbox_hint(
+    manifest: SkillManifest, capabilities: dict[str, _Capability]
+) -> SandboxPolicyHint:
+    denied = tuple(
+        sorted(
+            capability
+            for capability in capabilities
+            if not _capability_allowed(manifest, capability)
+        )
+    )
+    return SandboxPolicyHint(
+        read_only_paths=tuple(manifest.permissions.file_read),
+        write_paths=tuple(manifest.permissions.file_write),
+        network_enabled=manifest.permissions.network_access,
+        shell_enabled=manifest.permissions.shell_execution,
+        denied_capabilities=denied,
+    )
+
+
 def _mismatch_findings(
     manifest: SkillManifest, capabilities: dict[str, _Capability]
 ) -> list[AuditFinding]:
@@ -404,6 +432,7 @@ def audit_skill_dir(path: str | Path) -> AuditReport:
         name=manifest.name,
         version=manifest.version,
         findings=tuple(findings),
+        sandbox_policy_hint=_sandbox_hint(manifest, capabilities),
     )
     if mismatch_findings:
         raise PermissionMismatchError(

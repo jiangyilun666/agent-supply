@@ -11,6 +11,20 @@ from .popular_packages import POPULAR_PACKAGES
 MAX_DISTANCE_SHORT = 1
 MAX_DISTANCE_LONG = 2
 LONG_NAME_LENGTH = 6
+_DECEPTIVE_SUFFIXES = (
+    "-mcp",
+    "-ai",
+    "-sdk",
+    "-server",
+    "-client",
+    "-tools",
+    "-tool",
+    "-official",
+    "-secure",
+    "-pro",
+    "-py",
+)
+_DECEPTIVE_PREFIXES = ("mcp-",)
 
 
 def normalize_package_name(name: str) -> str:
@@ -82,6 +96,25 @@ def _max_distance(name: str) -> int:
     return MAX_DISTANCE_LONG if len(name) >= LONG_NAME_LENGTH else MAX_DISTANCE_SHORT
 
 
+def is_known_package(name: str, *, whitelist: Iterable[str] = POPULAR_PACKAGES) -> bool:
+    normalized = normalize_package_name(name)
+    return normalized in {normalize_package_name(item) for item in whitelist}
+
+
+def _affix_squat(normalized: str, known: set[str]) -> tuple[str, int] | None:
+    for suffix in _DECEPTIVE_SUFFIXES:
+        if normalized.endswith(suffix):
+            base = normalized[: -len(suffix)]
+            if base in known:
+                return base, len(suffix)
+    for prefix in _DECEPTIVE_PREFIXES:
+        if normalized.startswith(prefix):
+            base = normalized[len(prefix) :]
+            if base in known:
+                return base, len(prefix)
+    return None
+
+
 def find_typosquat(
     name: str,
     *,
@@ -91,6 +124,13 @@ def find_typosquat(
     known = {normalize_package_name(item) for item in whitelist}
     if normalized in known or len(normalized) < 3:
         return None
+    affix = _affix_squat(normalized, known)
+    if affix is not None:
+        return TyposquatMatch(
+            dependency=name,
+            popular_package=affix[0],
+            distance=affix[1],
+        )
     best: tuple[int, str] | None = None
     limit = _max_distance(normalized)
     for candidate in known:
@@ -135,6 +175,7 @@ __all__ = [
     "TyposquattingError",
     "detect_typosquats",
     "find_typosquat",
+    "is_known_package",
     "levenshtein_distance",
     "normalize_package_name",
 ]

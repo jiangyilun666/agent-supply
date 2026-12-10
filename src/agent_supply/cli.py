@@ -132,6 +132,11 @@ def build_parser() -> argparse.ArgumentParser:
         description="Levenshtein typosquatting detection plus index/pinning policy.",
     )
     audit_deps.add_argument("requirements", help="requirements.txt")
+    audit_deps.add_argument(
+        "--ignore-unknown",
+        action="store_true",
+        help="suppress unknown-package-baseline warnings",
+    )
     _add_json(audit_deps)
 
     return parser
@@ -328,7 +333,11 @@ def _cmd_sbom(args: argparse.Namespace) -> int:
 def _cmd_audit_deps(args: argparse.Namespace) -> int:
     requirements = load_requirements(args.requirements)
     try:
-        report = DependencyAuditor().audit(requirements, source=args.requirements)
+        report = DependencyAuditor().audit(
+            requirements,
+            source=args.requirements,
+            ignore_unknown=args.ignore_unknown,
+        )
     except TyposquattingError as exc:
         report = exc.report
     if args.json_output:

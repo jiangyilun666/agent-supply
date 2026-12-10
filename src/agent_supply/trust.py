@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -11,25 +12,49 @@ from .identity import PublisherIdentityError, validate_publisher_did
 from .util import DuplicateKeyError, loads_strict
 
 TRUST_POLICY_VERSION = 1
-_POLICY_FIELDS = frozenset({"version", "allowed_dids"})
+_POLICY_FIELDS = frozenset({"version", "allowed_dids", "expires_at"})
+_REQUIRED_POLICY_FIELDS = frozenset({"version", "allowed_dids"})
 
 
 class TrustPolicyError(ValueError):
     """Raised when a trust policy is malformed or cannot be read."""
 
 
+def _parse_timestamp(value: Any, field: str) -> datetime:
+    if not isinstance(value, str) or not value:
+        raise TrustPolicyError(f"{field} must be a non-empty ISO timestamp")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise TrustPolicyError(f"{field} must be an ISO timestamp") from exc
+    if parsed.tzinfo is None:
+        raise TrustPolicyError(f"{field} must include a timezone offset")
+    return parsed
+
+
 @dataclass(frozen=True)
 class TrustPolicy:
     allowed_dids: tuple[str, ...]
+    expires_at: str | None = None
 
     def __post_init__(self) -> None:
         if not self.allowed_dids:
             raise TrustPolicyError("trust policy must allow at least one DID")
         for did in self.allowed_dids:
             validate_publisher_did(did)
+        if self.expires_at is not None:
+            _parse_timestamp(self.expires_at, "expires_at")
 
     def allows(self, publisher_did: str) -> bool:
         return publisher_did in self.allowed_dids
+
+    def expired(self, now: datetime | None = None) -> bool:
+        if self.expires_at is None:
+            return False
+        current = now or datetime.now(timezone.utc)
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=timezone.utc)
+        return current > _parse_timestamp(self.expires_at, "expires_at")
 
 
 def parse_trust_policy(data: Any, *, source: str = "<memory>") -> TrustPolicy:
@@ -39,7 +64,7 @@ def parse_trust_policy(data: Any, *, source: str = "<memory>") -> TrustPolicy:
         if not isinstance(key, str):
             raise TrustPolicyError(f"{source}: trust policy keys must be strings")
     unknown = sorted(set(data) - _POLICY_FIELDS)
-    missing = sorted(_POLICY_FIELDS - set(data))
+    missing = sorted(_REQUIRED_POLICY_FIELDS - set(data))
     if unknown or missing:
         raise TrustPolicyError(f"{source}: trust policy has missing or unknown fields")
     if type(data["version"]) is not int or data["version"] != TRUST_POLICY_VERSION:
@@ -57,7 +82,10 @@ def parse_trust_policy(data: Any, *, source: str = "<memory>") -> TrustPolicy:
             dids.append(did)
     if not dids:
         raise TrustPolicyError(f"{source}: allowed_dids must not be empty")
-    return TrustPolicy(allowed_dids=tuple(dids))
+    expires_at = data.get("expires_at")
+    if expires_at is not None:
+        _parse_timestamp(expires_at, f"{source}: expires_at")
+    return TrustPolicy(allowed_dids=tuple(dids), expires_at=expires_at)
 
 
 def load_trust_policy(path: str | Path) -> TrustPolicy:

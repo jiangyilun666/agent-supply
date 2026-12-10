@@ -1,8 +1,8 @@
 """Immutable data models shared by the agent-supply toolchain.
 
-The models deliberately contain no I/O.  ``parse`` turns untrusted JSON/YAML
-into these objects, and every later stage (audit, signing, CLI rendering)
-operates on the validated objects instead of raw dictionaries.
+The models deliberately contain no I/O.  ``parse`` turns untrusted JSON into
+these objects, and every later stage (audit, signing, CLI rendering) operates
+on the validated objects instead of raw dictionaries.
 """
 
 from __future__ import annotations
@@ -115,11 +115,37 @@ class AuditFinding:
 
 
 @dataclass(frozen=True)
+class SandboxPolicyHint:
+    """Suggested least-privilege policy for an ``agent-sandbox`` runtime."""
+
+    read_only_paths: tuple[str, ...]
+    write_paths: tuple[str, ...]
+    network_enabled: bool
+    shell_enabled: bool
+    denied_capabilities: tuple[str, ...]
+    source: str = "manifest+ast"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": 1,
+            "source": self.source,
+            "filesystem": {
+                "read_only": list(self.read_only_paths),
+                "write": list(self.write_paths),
+            },
+            "network": {"enabled": self.network_enabled},
+            "shell": {"enabled": self.shell_enabled},
+            "denied_capabilities": list(self.denied_capabilities),
+        }
+
+
+@dataclass(frozen=True)
 class AuditReport:
     subject_type: str
     name: str
     version: str
     findings: tuple[AuditFinding, ...]
+    sandbox_policy_hint: SandboxPolicyHint | None = None
 
     def __post_init__(self) -> None:
         if self.subject_type not in {"manifest", "mcp", "requirements"}:
@@ -153,7 +179,7 @@ class AuditReport:
         }
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "ok": self.ok,
             "subject": {
                 "type": self.subject_type,
@@ -163,3 +189,6 @@ class AuditReport:
             "summary": self.summary(),
             "findings": [finding.to_dict() for finding in self.findings],
         }
+        if self.sandbox_policy_hint is not None:
+            payload["sandbox_policy_hint"] = self.sandbox_policy_hint.to_dict()
+        return payload

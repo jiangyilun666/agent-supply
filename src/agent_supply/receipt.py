@@ -35,6 +35,7 @@ from .util import (
 RECEIPT_VERSION = 1
 RECEIPT_KIND = "agent-supply-receipt"
 TRANSPARENCY_PROVIDER = "sigstore-rekor"
+TRANSPARENCY_LOG_HINT = "Submit this to Sigstore Rekor or a SCITT transparency service"
 _RECEIPT_FIELDS = frozenset(
     {
         "version",
@@ -46,7 +47,7 @@ _RECEIPT_FIELDS = frozenset(
     }
 )
 _PAYLOAD_FIELDS = frozenset({"type", "digest", "publisher_did"})
-_TRANSPARENCY_FIELDS = frozenset({"provider", "integrated", "note"})
+_TRANSPARENCY_FIELDS = frozenset({"provider", "integrated", "note", "transparency_log_hint"})
 
 
 class ReceiptError(ValueError):
@@ -98,6 +99,7 @@ class Receipt:
                     "Publish this receipt and its signature to Sigstore Rekor "
                     "for external transparency."
                 ),
+                "transparency_log_hint": TRANSPARENCY_LOG_HINT,
             },
         }
 
@@ -119,6 +121,8 @@ class Receipt:
             raise ReceiptError(f"{source}: receipt transparency has missing or unknown fields")
         if transparency["provider"] != TRANSPARENCY_PROVIDER:
             raise ReceiptError(f"{source}: unsupported transparency provider")
+        if transparency["transparency_log_hint"] != TRANSPARENCY_LOG_HINT:
+            raise ReceiptError(f"{source}: invalid transparency_log_hint")
         if transparency["integrated"] is not False:
             raise ReceiptError(f"{source}: integrated Rekor receipts are not produced by this MVP")
         signature = SignatureEnvelope.from_dict(data["signature"], source=source)
@@ -218,6 +222,14 @@ def verify_receipt_local(
     public_key: PublicKey,
     policy: TrustPolicy,
 ) -> ReceiptVerificationResult:
+    if policy.expired():
+        signature = verify_envelope(data, receipt.signature, public_key)
+        return ReceiptVerificationResult(
+            False,
+            "trust policy has expired",
+            receipt,
+            signature,
+        )
     if not policy.allows(receipt.publisher_did):
         signature = verify_envelope(data, receipt.signature, public_key)
         return ReceiptVerificationResult(
@@ -262,6 +274,7 @@ def verify_receipt_file(
 __all__ = [
     "RECEIPT_KIND",
     "RECEIPT_VERSION",
+    "TRANSPARENCY_LOG_HINT",
     "TRANSPARENCY_PROVIDER",
     "Receipt",
     "ReceiptError",

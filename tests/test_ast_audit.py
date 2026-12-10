@@ -73,6 +73,14 @@ def test_safe_ast_audit(tmp_path: Path, manifest_dict) -> None:
     report = audit_skill_dir(root)
     assert report.ok
     assert report.findings[0].code == "ast-audit-clean"
+    hint = report.sandbox_policy_hint
+    assert hint is not None
+    assert hint.read_only_paths == ("config/*.json",)
+    assert hint.write_paths == ()
+    assert hint.network_enabled is False
+    assert hint.shell_enabled is False
+    assert hint.denied_capabilities == ()
+    assert report.to_dict()["sandbox_policy_hint"]["filesystem"]["read_only"] == ["config/*.json"]
 
 
 def test_shell_import_mismatch(tmp_path: Path, manifest_dict) -> None:
@@ -87,6 +95,11 @@ def test_shell_import_mismatch(tmp_path: Path, manifest_dict) -> None:
     assert "ast-shell-execution" in codes
     assert excinfo.value.report.exit_code == 1
     assert excinfo.value.source_files == ("tool.py",)
+    hint = excinfo.value.report.sandbox_policy_hint
+    assert hint is not None
+    assert hint.network_enabled is False
+    assert hint.shell_enabled is False
+    assert "shell" in hint.denied_capabilities
 
 
 def test_network_import_mismatch(tmp_path: Path, manifest_dict) -> None:

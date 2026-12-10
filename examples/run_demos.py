@@ -160,7 +160,7 @@ def main() -> int:
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return 1
-    print("\nAll demo exit codes match the V4 contract.")
+    print("\nAll demo exit codes match the V4.1 contract.")
     return 0
 
 

@@ -174,6 +174,15 @@ def verify_payload(
             envelope.payload_type,
             envelope.publisher_did,
         )
+    if trust_policy.expired():
+        return VerificationResult(
+            False,
+            "trust policy has expired",
+            envelope.digest,
+            envelope.key_id,
+            envelope.payload_type,
+            envelope.publisher_did,
+        )
     if not trust_policy.allows(payload.publisher_did):
         return VerificationResult(
             False,
@@ -208,6 +217,15 @@ def verify_signature_file(
     trust_policy: TrustPolicy,
 ) -> VerificationResult:
     envelope = load_signature(signature_path)
+    if trust_policy.expired():
+        return VerificationResult(
+            False,
+            "trust policy has expired",
+            envelope.digest,
+            envelope.key_id,
+            envelope.payload_type,
+            envelope.publisher_did,
+        )
     if not trust_policy.allows(envelope.publisher_did):
         return VerificationResult(
             False,

@@ -251,6 +251,8 @@ def test_audit_directories_and_files(capsys) -> None:
     payload = json.loads(capsys.readouterr().out)
     assert payload["exit_code"] == 1
     assert payload["mismatches"]
+    assert payload["sandbox_policy_hint"]["network"]["enabled"] is False
+    assert payload["sandbox_policy_hint"]["denied_capabilities"]
 
     assert main(["audit", str(EXAMPLES / "dangerous-skill")]) == EXIT_FINDINGS
     assert main(["audit", str(EXAMPLES / "safe-mcp" / "server.json")]) == EXIT_OK
@@ -287,6 +289,13 @@ def test_audit_deps_and_sbom(tmp_path: Path, requirements_text: str, capsys) -> 
     )
     assert main(["audit-deps", str(clean)]) == EXIT_OK
     capsys.readouterr()
+
+    unknown = tmp_path / "unknown.txt"
+    unknown.write_text("totally-unrelated-package-name==1.0\n", encoding="utf-8")
+    assert main(["audit-deps", str(unknown)]) == EXIT_OK
+    assert "unknown-package-baseline" in capsys.readouterr().out
+    assert main(["audit-deps", str(unknown), "--ignore-unknown"]) == EXIT_OK
+    assert "unknown-package-baseline" not in capsys.readouterr().out
 
     assert main(["sbom", str(requirements)]) == EXIT_OK
     sbom = json.loads(capsys.readouterr().out)
@@ -353,13 +362,67 @@ def test_cli_error_paths(
     )
 
 
+def test_expired_trust_policy_rejects(
+    tmp_path: Path, payload_writer, manifest_dict, keypair, capsys
+) -> None:
+    path = payload_writer(manifest_dict)
+    signature, receipt = sign_cli(path, keypair)
+    expired = tmp_path / "expired-policy.json"
+    expired.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "allowed_dids": [manifest_dict["publisher_did"]],
+                "expires_at": "2020-01-01T00:00:00Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+    capsys.readouterr()
+    assert (
+        main(
+            [
+                "verify",
+                str(path),
+                "--sig",
+                str(signature),
+                "--public-key",
+                str(keypair.public_key_path),
+                "--trust-policy",
+                str(expired),
+                "--json",
+            ]
+        )
+        == EXIT_FINDINGS
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert "expired" in payload["reason"]
+    assert (
+        main(
+            [
+                "verify-receipt",
+                "--receipt",
+                str(receipt),
+                "--payload",
+                str(path),
+                "--public-key",
+                str(keypair.public_key_path),
+                "--trust-policy",
+                str(expired),
+            ]
+        )
+        == EXIT_FINDINGS
+    )
+    assert "expired" in capsys.readouterr().out
+
+
 def test_argparse_help_and_main_module(monkeypatch, capsys) -> None:
     assert main([]) == EXIT_ERROR
     assert "usage:" in capsys.readouterr().err
     assert main(["--help"]) == EXIT_OK
     assert "audit" in capsys.readouterr().out
     assert main(["--version"]) == EXIT_OK
-    assert "4.0.0" in capsys.readouterr().out
+    assert "4.1.0" in capsys.readouterr().out
     assert main(["unknown"]) == EXIT_ERROR
 
     monkeypatch.setattr(sys, "argv", ["agent-supply", "--version"])

@@ -297,6 +297,11 @@ def test_typosquat_detection() -> None:
         DependencyAuditor().audit(requirements)
     assert any(f.code == "typosquatting" for f in excinfo.value.report.findings)
 
+    mcp_imitation = DependencyParser().parse_text("langchain-core-mcp==1.0.0\n")
+    with pytest.raises(TyposquattingError) as mcp_excinfo:
+        DependencyAuditor().audit(mcp_imitation)
+    assert mcp_excinfo.value.matches[0].popular_package == "langchain-core"
+
 
 def test_dependency_duplicate_and_editable_and_hashes() -> None:
     requirements = DependencyParser().parse_text(
@@ -311,6 +316,22 @@ def test_dependency_duplicate_and_editable_and_hashes() -> None:
     assert "external-dependency" in codes
     assert "editable-dependency" in codes
     assert "missing-hashes" in codes
+
+
+def test_unknown_package_baseline_warning() -> None:
+    requirements = DependencyParser().parse_text("totally-unrelated-package-name==1.0\n")
+    report = DependencyAuditor().audit(requirements)
+    codes = {finding.code for finding in report.findings}
+    assert "unknown-package-baseline" in codes
+    assert report.exit_code == 0
+    message = next(
+        finding.message for finding in report.findings if finding.code == "unknown-package-baseline"
+    )
+    assert "not in the baseline" in message
+    assert "typosquatting check skipped" in message
+
+    quiet = DependencyAuditor().audit(requirements, ignore_unknown=True)
+    assert "unknown-package-baseline" not in {finding.code for finding in quiet.findings}
 
 
 def test_dependency_analysis_clean_info() -> None:

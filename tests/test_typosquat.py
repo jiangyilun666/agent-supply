@@ -9,15 +9,30 @@ from agent_supply.typosquat import (
     TyposquattingError,
     detect_typosquats,
     find_typosquat,
+    is_known_package,
     levenshtein_distance,
     normalize_package_name,
 )
 
 
-def test_popular_package_baseline_is_500_and_has_mcp_sdks() -> None:
-    assert len(POPULAR_PACKAGES) == 500
-    assert len(set(POPULAR_PACKAGES)) == 500
-    for package in ("requests", "flask", "numpy", "mcp", "fastmcp", "anthropic", "openai"):
+def test_popular_package_baseline_is_extended_for_ai_and_mcp() -> None:
+    assert len(POPULAR_PACKAGES) >= 500
+    assert len(set(POPULAR_PACKAGES)) == len(POPULAR_PACKAGES)
+    for package in (
+        "requests",
+        "flask",
+        "numpy",
+        "mcp",
+        "fastmcp",
+        "anthropic",
+        "openai",
+        "langchain",
+        "langchain-core",
+        "llama-index",
+        "crewai",
+        "mcp-server-git",
+        "mcp-server-filesystem",
+    ):
         assert package in POPULAR_PACKAGES
 
 
@@ -61,6 +76,13 @@ def test_find_typosquat_matches_popular_packages() -> None:
     assert colorama_match.popular_package == "colorama"
     assert colorama_match.distance == 1
 
+    mcp_match = find_typosquat("langchain-core-mcp")
+    assert mcp_match is not None
+    assert mcp_match.popular_package == "langchain-core"
+    assert mcp_match.distance == 4
+
+    assert is_known_package("langchain-core")
+    assert not is_known_package("langchain-core-mcp")
     assert find_typosquat("requests") is None
     assert find_typosquat("flask") is None
     assert find_typosquat("totally-unrelated-package-name") is None

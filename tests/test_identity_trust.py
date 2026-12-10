@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -61,6 +62,31 @@ def test_trust_policy_allows_did() -> None:
 def test_empty_trust_policy_is_rejected() -> None:
     with pytest.raises(TrustPolicyError, match="at least one"):
         TrustPolicy(())
+
+
+def test_trust_policy_expiry() -> None:
+    policy = TrustPolicy((SAFE_DID,), "2030-01-01T00:00:00Z")
+    assert policy.expired(datetime(2029, 1, 1, tzinfo=timezone.utc)) is False
+    assert policy.expired(datetime(2031, 1, 1, tzinfo=timezone.utc)) is True
+    assert TrustPolicy((SAFE_DID,)).expired() is False
+    assert TrustPolicy((SAFE_DID,), "2020-01-01T00:00:00Z").expired() is True
+    with pytest.raises(TrustPolicyError, match="timezone"):
+        TrustPolicy((SAFE_DID,), "2030-01-01T00:00:00")
+    with pytest.raises(TrustPolicyError, match="ISO"):
+        TrustPolicy((SAFE_DID,), "not-a-date")
+
+
+def test_parse_trust_policy_expiry() -> None:
+    policy = parse_trust_policy(
+        {
+            "version": 1,
+            "allowed_dids": [SAFE_DID],
+            "expires_at": "2030-01-01T00:00:00Z",
+        }
+    )
+    assert policy.expires_at == "2030-01-01T00:00:00Z"
+    with pytest.raises(TrustPolicyError, match="expires_at"):
+        parse_trust_policy({"version": 1, "allowed_dids": [SAFE_DID], "expires_at": "bad"})
 
 
 def test_parse_trust_policy_deduplicates() -> None:
