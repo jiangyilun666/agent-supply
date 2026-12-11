@@ -89,7 +89,7 @@ shipping as `reqeusts`. V4 moves the enforcement boundary:
 | --- | --- |
 | Manifest-only permission audit | **AST reads every `.py` file in a skill directory** |
 | `shell_execution: false` trusted | Imports/calls in source are compared with declarations |
-| 5-package malicious blacklist | **Levenshtein + affix-squat detection over a 500+ package AI/MCP baseline** |
+| 5-package malicious blacklist | **Levenshtein + affix-squat detection over a 568-package AI/MCP baseline** |
 | Custom Merkle transparency log | **Removed; Receipt + Sigstore Rekor integration point** |
 | Self-asserted signer identity | **Mandatory `publisher_did` + `--trust-policy` allowlist** |
 | YAML subset parser | **JSON only**, eliminating parser differentials |
@@ -247,7 +247,7 @@ payload. Unknown `open` modes are treated conservatively as read+write.
 ## 2. Typosquatting detection: `typosquat.py`
 
 There is no hardcoded five-package blacklist. `POPULAR_PACKAGES` contains a
-curated **500+ package baseline** of common PyPI projects plus AI/MCP ecosystem
+curated **568-package baseline** of common PyPI projects plus AI/MCP ecosystem
 packages (`langchain`, `langchain-core`, `openai`, `anthropic`, `mcp`,
 `llama-index`, `crewai`, `fastmcp`, `mcp-server-filesystem`, `mcp-server-git`,
 etc.). For each dependency not in the baseline, a hand-written dynamic-
@@ -397,11 +397,10 @@ graph. It parses direct requirements only and does not contact PyPI.
 - AST analysis is incomplete by nature: dynamic imports, generated code,
   native code, and obfuscated shell payloads may evade it.
 - Static typosquatting detection can produce false positives/negatives. The
-  500+ package baseline is a curated popularity snapshot, not a live feed.
+  568-package baseline is a curated popularity snapshot, not a live feed.
 - **Static AST cannot intercept dynamically generated or reflective calls
   (such as `importlib`); production environments must rely on agent-sandbox
   runtime interception.**
-- 静态 AST 无法拦截动态生成或反射调用（如 importlib），生产环境必须依赖 agent-sandbox 的运行时拦截。
 - Receipt generation is local. Without Rekor (or an equivalent external
   witness), the Receipt cannot prove global transparency or non-equivocation.
 - A trust policy is only as strong as its distribution and review process.
