@@ -11,6 +11,7 @@ from typing import Any
 
 from .advisories import load_advisory_feed
 from .ast_audit import PermissionMismatchError, SkillAuditError, audit_skill_dir
+from .attestation import AttestationError, build_supply_attestation, write_attestation
 from .dataflow import DataflowError, DataflowResult, analyze_dataflow, build_call_graph
 from .dependencies import DependencyAuditor, build_cyclonedx_sbom, load_requirements
 from .keys import KeyFileError, write_keypair
@@ -158,6 +159,30 @@ def build_parser() -> argparse.ArgumentParser:
     )
     callgraph.add_argument("payload", help="skill directory")
     _add_json(callgraph)
+
+    attest = subparsers.add_parser(
+        "attest",
+        help="build an unsigned Supply Attestation (v1) for a skill directory",
+        description=(
+            "Audit a skill directory and emit a deterministic, UNSIGNED Supply Attestation "
+            "(attestationVersion 1). The attestationDigest is sha256 of the canonical JSON "
+            "body; guard events and receipt chains commit to that digest."
+        ),
+    )
+    attest.add_argument("path", help="skill directory")
+    attest.add_argument(
+        "--issued-at",
+        default=None,
+        metavar="ISO",
+        help="fixed ISO 8601 timestamp (UTC normalized) for deterministic output; default: now",
+    )
+    attest.add_argument(
+        "--out",
+        default=None,
+        metavar="FILE",
+        help="write the attestation JSON to this path",
+    )
+    _add_json(attest)
 
     audit_deps.add_argument("requirements", help="requirements.txt")
     audit_deps.add_argument(
@@ -426,6 +451,40 @@ def _cmd_sbom(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _format_attestation(attestation: dict[str, Any], path: str) -> str:
+    skill = attestation["skill"]
+    summary = attestation["summary"]
+    verdict = str(attestation["verdict"]).upper()
+    files = ", ".join(entry["path"] for entry in skill["files"])
+    lines = [
+        f"Attestation: {path}",
+        f"  Skill: {skill['name']}@{skill['version']}",
+        f"  Issued at: {attestation['issuedAt']}",
+        f"  Files: {len(skill['files'])} ({files})",
+        (
+            f"  Summary: {summary['errors']} error(s), {summary['warnings']} warning(s), "
+            f"{summary['info']} info"
+        ),
+        f"  Verdict: {verdict}",
+        f"  Digest: {attestation['attestationDigest']}",
+        "  Signature: none (unsigned; the digest is what guard events/receipt chains commit to)",
+    ]
+    return "\n".join(lines)
+
+
+def _cmd_attest(args: argparse.Namespace) -> int:
+    attestation = build_supply_attestation(args.path, issued_at=args.issued_at)
+    if args.out:
+        write_attestation(attestation, args.out)
+    if args.json_output:
+        _print_json(attestation)
+    else:
+        print(_format_attestation(attestation, args.path))
+        if args.out:
+            print(f"Written: {args.out}")
+    return EXIT_OK if attestation["verdict"] == "pass" else EXIT_FINDINGS
+
+
 def _format_advisory_provenance(feed: Any) -> str:
     provenance = feed.to_provenance()
     retrieved = provenance["retrieved_at"] if provenance["retrieved_at"] else "unknown"
@@ -490,6 +549,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_dataflow(args)
         if command == "callgraph":
             return _cmd_callgraph(args)
+        if command == "attest":
+            return _cmd_attest(args)
         if command == "sbom":
             return _cmd_sbom(args)
         if command == "audit-deps":
@@ -503,6 +564,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         TrustPolicyError,
         SkillAuditError,
         DataflowError,
+        AttestationError,
         OSError,
     ) as exc:
         return _emit_error(command, json_output, exc, EXIT_ERROR)

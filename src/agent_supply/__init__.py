@@ -12,6 +12,11 @@ from .advisories import (
     parse_advisory_feed,
 )
 from .ast_audit import PermissionMismatchError, SkillAuditError, audit_skill_dir
+from .attestation import (
+    AttestationError,
+    attestation_digest,
+    build_supply_attestation,
+)
 from .audit import audit_manifest, audit_network_permissions, audit_permission_paths
 from .dataflow import (
     CallGraph,
@@ -132,6 +137,7 @@ __all__ = [
     "AdvisoryFeed",
     "AdvisoryFeedError",
     "AdvisoryRange",
+    "AttestationError",
     "AuditFinding",
     "AuditReport",
     "CallGraph",
@@ -178,6 +184,7 @@ __all__ = [
     "__version__",
     "advisory_findings",
     "analyze_dataflow",
+    "attestation_digest",
     "audit_manifest",
     "audit_mcp",
     "audit_network_permissions",
@@ -187,6 +194,7 @@ __all__ = [
     "build_call_graph",
     "build_cyclonedx_sbom",
     "build_receipt",
+    "build_supply_attestation",
     "compute_manifest_digest",
     "create_envelope",
     "create_keypair",
