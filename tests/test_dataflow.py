@@ -1558,6 +1558,9 @@ def test_async_await_generators_and_yield(tmp_path: Path) -> None:
         "    yield\n"
         "    yield 'a'\n"
         "    yield from items\n"
+        "def consumer(items):\n"
+        "    for item in gen(items):\n"
+        "        os.system(item)\n"
         "async def handler():\n"
         "    value = input()\n"
         "    await fetch()\n"
@@ -1565,9 +1568,361 @@ def test_async_await_generators_and_yield(tmp_path: Path) -> None:
     )
     result = analyze(tmp_path, {"tool.py": source})
     shell = [f for f in result.findings if f.code == "taint-flow-to-shell"]
-    assert {f.field for f in shell} == {"tool.py:13"}
+    assert {f.field for f in shell} == {"tool.py:12", "tool.py:16"}
+    generator_flow = next(f for f in shell if f.field == "tool.py:12")
+    assert "parameter 'items'" in generator_flow.message
+    assert "via tool.py:gen" in generator_flow.message
+    assert "cross-file-taint-flow" not in codes(result)
     edges = {(e.caller, e.callee) for e in result.call_graph.edges}
     assert ("tool.py:handler", "tool.py:fetch") in edges
+    assert ("tool.py:consumer", "tool.py:gen") in edges
+
+
+def test_generator_yield_reaches_caller_sink(tmp_path: Path) -> None:
+    result = analyze(
+        tmp_path,
+        {
+            "tool.py": (
+                "import os\n"
+                "def gen(x):\n"
+                "    yield x\n"
+                "def handler(x):\n"
+                "    for y in gen(x):\n"
+                "        os.system(y)\n"
+            )
+        },
+    )
+    shell = [f for f in result.findings if f.code == "taint-flow-to-shell"]
+    assert len(shell) == 1
+    assert shell[0].field == "tool.py:6"
+    assert "via tool.py:gen" in shell[0].message
+
+
+def test_generator_direct_input_and_yield_from(tmp_path: Path) -> None:
+    result = analyze(
+        tmp_path,
+        {
+            "tool.py": (
+                "import os\n"
+                "def inner(x):\n"
+                "    yield x\n"
+                "def gen(x):\n"
+                "    yield from inner(x)\n"
+                "def from_input():\n"
+                "    yield input()\n"
+                "def consumer():\n"
+                "    for y in gen(input()):\n"
+                "        os.system(y)\n"
+                "    for z in from_input():\n"
+                "        os.system(z)\n"
+            )
+        },
+    )
+    shell = [f for f in result.findings if f.code == "taint-flow-to-shell"]
+    by_field = {f.field: f.message for f in shell}
+    assert "tool.py:10" in by_field
+    assert "via tool.py:gen -> tool.py:inner" in by_field["tool.py:10"]
+    assert "tool.py:12" in by_field
+    assert "via tool.py:from_input" in by_field["tool.py:12"]
+    assert "cross-file-taint-flow" not in codes(result)
+
+
+def test_async_generator_yield_reaches_caller(tmp_path: Path) -> None:
+    result = analyze(
+        tmp_path,
+        {
+            "tool.py": (
+                "import os\n"
+                "async def gen(x):\n"
+                "    yield x\n"
+                "async def handler(x):\n"
+                "    async for y in gen(x):\n"
+                "        os.system(y)\n"
+            )
+        },
+    )
+    shell = [f for f in result.findings if f.code == "taint-flow-to-shell"]
+    assert len(shell) == 1
+    assert "via tool.py:gen" in shell[0].message
+
+
+def test_generator_without_sink_is_clean(tmp_path: Path) -> None:
+    result = analyze(
+        tmp_path,
+        {
+            "tool.py": (
+                "def gen(x):\n"
+                "    yield x\n"
+                "    yield from [x]\n"
+                "def handler(x):\n"
+                "    return [item for item in gen(x)]\n"
+            )
+        },
+    )
+    assert result.findings == ()
+
+
+def test_assigned_lambda_is_analyzed(tmp_path: Path) -> None:
+    result = analyze(
+        tmp_path,
+        {
+            "tool.py": (
+                "import os\ndef handler():\n    f = lambda c: os.system(c)\n    f(input())\n"
+            )
+        },
+    )
+    shell = [f for f in result.findings if f.code == "taint-flow-to-shell"]
+    assert any("via tool.py:handler.<lambda>" in f.message for f in shell)
+    assert any("parameter 'c'" in f.message for f in shell)
+    assert "cross-file-taint-flow" not in codes(result)
+    node_names = [node.name for node in result.call_graph.nodes]
+    assert any(name.startswith("tool.py:handler.<lambda>@") for name in node_names)
+
+
+def test_inline_lambda_and_default_parameter(tmp_path: Path) -> None:
+    result = analyze(
+        tmp_path,
+        {
+            "tool.py": (
+                "import os\n(lambda c: os.system(c))(input())\nf = lambda c=input(): os.system(c)\n"
+            )
+        },
+    )
+    shell = [f for f in result.findings if f.code == "taint-flow-to-shell"]
+    assert {f.field for f in shell} == {"tool.py:2", "tool.py:3"}
+    assert any("input()" in f.message for f in shell)
+    assert any("parameter 'c'" in f.message for f in shell)
+    assert any("via tool.py:<module>.<lambda>" in f.message for f in shell)
+    assert "cross-file-taint-flow" not in codes(result)
+
+
+def test_lambda_calling_local_helper(tmp_path: Path) -> None:
+    result = analyze(
+        tmp_path,
+        {
+            "tool.py": (
+                "import os\n"
+                "def helper(c):\n"
+                "    os.system(c)\n"
+                "def handler():\n"
+                "    f = lambda x: helper(x)\n"
+                "    f(input())\n"
+            )
+        },
+    )
+    shell = [f for f in result.findings if f.code == "taint-flow-to-shell"]
+    message = " ".join(f.message for f in shell)
+    assert "tool.py:handler.<lambda>" in message
+    assert "tool.py:helper" in message
+    edges = {(e.caller, e.callee) for e in result.call_graph.edges}
+    assert any(
+        caller.startswith("tool.py:handler.<lambda>@") and callee == "tool.py:helper"
+        for caller, callee in edges
+    )
+
+
+def test_safe_lambda_has_no_findings(tmp_path: Path) -> None:
+    result = analyze(
+        tmp_path,
+        {
+            "tool.py": (
+                "import functools\n"
+                "def handler(items):\n"
+                "    f = lambda x: x + 1\n"
+                "    g = lambda *args, **kwargs: len(args) + len(kwargs)\n"
+                "    return [f(item) for item in items] + [g(1, 2, a=3)]\n"
+            )
+        },
+    )
+    assert result.findings == ()
+
+
+def test_lambda_closure_free_variable_is_documented_escape(tmp_path: Path) -> None:
+    # Documented escape: free variables from an enclosing scope are not tracked
+    # (neither for lambdas nor for nested defs). Parameters are the only entry
+    # points into a lambda body.
+    result = analyze(
+        tmp_path,
+        {
+            "tool.py": (
+                "import os\n"
+                "def handler():\n"
+                "    cmd = input()\n"
+                "    f = lambda: os.system(cmd)\n"
+                "    f()\n"
+            )
+        },
+    )
+    assert "taint-flow-to-shell" not in codes(result)
+
+
+def test_class_body_lambda_is_documented_escape(tmp_path: Path) -> None:
+    # Documented escape: class bodies are not executed by the analyzer, so a
+    # lambda assigned as a class attribute is not summarized.
+    result = analyze(
+        tmp_path,
+        {
+            "tool.py": (
+                "import os\n"
+                "class Runner:\n"
+                "    run = lambda self, c: os.system(c)\n"
+                "def handler():\n"
+                "    Runner().run(input())\n"
+            )
+        },
+    )
+    assert "taint-flow-to-shell" not in codes(result)
+
+
+def test_constant_key_container_callables_are_resolved(tmp_path: Path) -> None:
+    result = analyze(
+        tmp_path,
+        {
+            "tool.py": (
+                "import os\n"
+                "def handler():\n"
+                "    fns = {'e': eval, 's': os.system}\n"
+                "    fns['e'](input())\n"
+                "    fns['s'](input())\n"
+                "    seq = [os.system, eval]\n"
+                "    seq[0](input())\n"
+                "    pair = (os.system,)\n"
+                "    pair[-1](input())\n"
+                "    nested = {'o': {'e': os.system}}\n"
+                "    nested['o']['e'](input())\n"
+                "    key = 's'\n"
+                "    fns[key](input())\n"
+            )
+        },
+    )
+    dynamic = [f for f in result.findings if f.code == "taint-flow-to-dynamic-code"]
+    shell = [f for f in result.findings if f.code == "taint-flow-to-shell"]
+    assert len(dynamic) == 1
+    assert dynamic[0].field == "tool.py:4"
+    assert {f.field for f in shell} == {
+        "tool.py:5",
+        "tool.py:7",
+        "tool.py:9",
+        "tool.py:11",
+        "tool.py:13",
+    }
+    assert all(f.code != "cross-file-taint-flow" for f in result.findings)
+
+
+def test_container_callable_lookup_safe_cases(tmp_path: Path) -> None:
+    result = analyze(
+        tmp_path,
+        {
+            "tool.py": (
+                "import os\n"
+                "def handler():\n"
+                "    cfg = {'retries': 3, 'mode': 'safe'}\n"
+                "    fns = {'a': os.system}\n"
+                "    value = cfg['retries']\n"
+                "    selected = cfg[input()]\n"
+                "    missing = fns['missing']\n"
+                "    xs = ['a', 'b']\n"
+                "    first = xs[0]\n"
+                "    out_of_range = xs[10]\n"
+                "    return value, selected, missing, first, out_of_range\n"
+            )
+        },
+    )
+    assert result.findings == ()
+
+
+def test_container_get_callable_is_documented_escape(tmp_path: Path) -> None:
+    # Documented escape: callables obtained through container operations other
+    # than constant-key dict / constant-index list-or-tuple subscript are not
+    # resolved (for example dict.get, pop, iteration or unpacking).
+    result = analyze(
+        tmp_path,
+        {
+            "tool.py": (
+                "import os\n"
+                "def handler():\n"
+                "    fns = {'e': os.system}\n"
+                "    fns.get('e')(input())\n"
+                "    key, fn = next(iter(fns.items()))\n"
+                "    fn(input())\n"
+            )
+        },
+    )
+    assert "taint-flow-to-shell" not in codes(result)
+
+
+def test_nested_lambdas_are_analyzed(tmp_path: Path) -> None:
+    result = analyze(
+        tmp_path,
+        {
+            "tool.py": (
+                "import os\n"
+                "def handler():\n"
+                "    f = lambda x: (lambda y: os.system(y))(x)\n"
+                "    f(input())\n"
+            )
+        },
+    )
+    shell = [f for f in result.findings if f.code == "taint-flow-to-shell"]
+    assert any("input()" in f.message for f in shell)
+    messages = " ".join(f.message for f in shell)
+    assert "tool.py:handler.<lambda>@L3:8.<lambda>@L3:" in messages
+    assert "cross-file-taint-flow" not in codes(result)
+
+
+def test_callable_through_parameter_or_return_is_documented_escape(tmp_path: Path) -> None:
+    # Documented escape: summaries propagate taint, not callable identity, so a
+    # callable passed as an argument, returned from a function, or reached by
+    # iterating/unpacking a container is not resolved as a sink target.
+    result = analyze(
+        tmp_path,
+        {
+            "tool.py": (
+                "import os\n"
+                "def apply(fn, value):\n"
+                "    fn(value)\n"
+                "def get_runner():\n"
+                "    return os.system\n"
+                "def handler():\n"
+                "    apply(os.system, input())\n"
+                "    get_runner()(input())\n"
+                "    for fn in [os.system]:\n"
+                "        fn(input())\n"
+            )
+        },
+    )
+    assert "taint-flow-to-shell" not in codes(result)
+
+
+def test_cli_dataflow_json_stdout_is_ascii_safe(tmp_path: Path) -> None:
+    import os
+    import subprocess
+    import sys
+
+    root = tmp_path / "技能-é"
+    root.mkdir()
+    (root / "café.py").write_text(
+        "import os\ndef handler(cmd):\n    os.system(cmd)\n", encoding="utf-8"
+    )
+    repo_root = Path(__file__).resolve().parents[1]
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(repo_root / "src") + os.pathsep + env.get("PYTHONPATH", "")
+    env["PYTHONIOENCODING"] = "gbk"
+    completed = subprocess.run(
+        [sys.executable, "-m", "agent_supply", "dataflow", str(root), "--json"],
+        cwd=repo_root,
+        env=env,
+        capture_output=True,
+        check=False,
+    )
+    assert completed.returncode == 1, completed.stderr.decode("ascii", errors="replace")
+    stdout_text = completed.stdout.decode("ascii")
+    assert "\\u00e9" in stdout_text
+    payload = json.loads(stdout_text)
+    assert payload["ok"] is False
+    assert payload["files"] == ["café.py"]
+    assert any("café.py" in f["message"] for f in payload["findings"])
+    assert completed.stderr == b""
 
 
 def test_conditional_else_only_binding_merges(tmp_path: Path) -> None:

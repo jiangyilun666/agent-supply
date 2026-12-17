@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -461,6 +464,71 @@ def test_cli_attest(tmp_path: Path, capsys) -> None:
     assert error_payload["error"]["type"] == "AttestationError"
     assert main(["attest", str(tmp_path / "missing"), "--issued-at", FIXED_ISSUED_AT]) == EXIT_ERROR
     assert "not a directory" in capsys.readouterr().err
+
+
+def test_cli_attest_json_stdout_is_ascii_safe(tmp_path: Path, capsys) -> None:
+    from agent_supply.cli import EXIT_OK, main
+
+    root = tmp_path / "技能-é"
+    root.mkdir()
+    (root / "café.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    (root / "manifest.json").write_text(
+        json.dumps(manifest_dict(name="unicode-skill")), encoding="utf-8"
+    )
+    builder = build_supply_attestation(root, issued_at=FIXED_ISSUED_AT)
+    assert "café.py" in [entry["path"] for entry in builder["skill"]["files"]]
+
+    assert main(["attest", str(root), "--issued-at", FIXED_ISSUED_AT, "--json"]) == EXIT_OK
+    out = capsys.readouterr().out
+    assert out.isascii()
+    assert "\\u00e9" in out
+    payload = json.loads(out)
+    assert payload == builder
+    assert (
+        attestation_digest(payload) == payload["attestationDigest"] == builder["attestationDigest"]
+    )
+
+    # The --out file stays UTF-8 (human-readable, same canonical digest).
+    out_file = tmp_path / "attestation.json"
+    assert (
+        main(["attest", str(root), "--issued-at", FIXED_ISSUED_AT, "--out", str(out_file)])
+        == EXIT_OK
+    )
+    capsys.readouterr()
+    file_text = out_file.read_text(encoding="utf-8")
+    assert "café.py" in file_text
+    assert json.loads(file_text) == builder
+
+    # Simulate a Windows console with a legacy code page (cp936/gbk): stdout
+    # must stay ASCII so redirection cannot corrupt the JSON or raise
+    # UnicodeEncodeError.
+    repo_root = Path(__file__).resolve().parents[1]
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(repo_root / "src") + os.pathsep + env.get("PYTHONPATH", "")
+    env["PYTHONIOENCODING"] = "gbk"
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "agent_supply",
+            "attest",
+            str(root),
+            "--issued-at",
+            FIXED_ISSUED_AT,
+            "--json",
+        ],
+        cwd=repo_root,
+        env=env,
+        capture_output=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr.decode("ascii", errors="replace")
+    stdout_text = completed.stdout.decode("ascii")
+    assert "\\u00e9" in stdout_text
+    parsed = json.loads(stdout_text)
+    assert parsed == builder
+    assert attestation_digest(parsed) == parsed["attestationDigest"]
+    assert completed.stderr == b""
 
 
 def test_cli_attest_out_write_failure(tmp_path: Path, capsys) -> None:

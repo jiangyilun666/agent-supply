@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -145,12 +145,16 @@ class _Val:
 
     taint: frozenset[_Flow] = frozenset()
     const: str | None = None
+    int_const: int | None = None
     ref: str | None = None
     file_handle: bool = False
     client: str | None = None
     class_key: str | None = None
     dynamic_base: str | None = None
     dynamic_kind: str | None = None
+    lambda_key: str | None = None
+    lookup: tuple[tuple[str, _Val], ...] | None = None
+    sequence: tuple[_Val, ...] | None = None
 
 
 def _cap_chain(chain: tuple[str, ...]) -> tuple[str, ...]:
@@ -184,12 +188,16 @@ def _merge_vals(first: _Val | None, second: _Val | None) -> _Val:
     return _Val(
         taint=_merge_taint(first.taint, second.taint),
         const=first.const if first.const == second.const else None,
+        int_const=first.int_const if first.int_const == second.int_const else None,
         ref=first.ref if first.ref == second.ref else None,
         file_handle=first.file_handle or second.file_handle,
         client=first.client if first.client == second.client else None,
         class_key=first.class_key if first.class_key == second.class_key else None,
         dynamic_base=first.dynamic_base if first.dynamic_base == second.dynamic_base else None,
         dynamic_kind=first.dynamic_kind if first.dynamic_base == second.dynamic_base else None,
+        lambda_key=first.lambda_key if first.lambda_key == second.lambda_key else None,
+        lookup=first.lookup if first.lookup == second.lookup else None,
+        sequence=first.sequence if first.sequence == second.sequence else None,
     )
 
 
@@ -421,11 +429,14 @@ class _FuncInfo:
     name: str
     file: str
     line: int
-    node: ast.FunctionDef | ast.AsyncFunctionDef
+    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda
     is_method: bool
     class_key: str | None
     signature: _Signature
     param_sources: tuple[tuple[str, _Source], ...]
+    is_lambda: bool = False
+    extra_aliases: dict[str, str] = field(default_factory=dict)
+    extra_local_funcs: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -458,7 +469,7 @@ def _is_staticmethod(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
 
 
 def _build_signature(
-    node: ast.FunctionDef | ast.AsyncFunctionDef, *, drop_first: bool
+    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda, *, drop_first: bool
 ) -> tuple[_Signature, tuple[tuple[str, str], ...]]:
     """Return the signature and ordered ``(display, bare)`` parameter names."""
 
@@ -761,13 +772,14 @@ class _Analyzer:
 
     def run(self) -> None:
         ordered_modules = sorted(self.modules, key=lambda module: module.file)
-        function_keys = sorted(self.functions)
         for iteration in range(_MAX_FIXPOINT_PASSES):
             changed = False
             for module in ordered_modules:
                 summary = self._analyze_module(module)
                 changed = self._store(summary) or changed
-            for key in function_keys:
+            # Lambdas are discovered while expressions are evaluated; recompute
+            # the key set every pass so new lambdas are picked up next pass.
+            for key in sorted(self.functions):
                 summary = self._analyze_function(self.functions[key])
                 changed = self._store(summary) or changed
             if not changed and iteration > 0:
@@ -815,6 +827,33 @@ class _Analyzer:
             signature=info.signature,
             param_sources=dict(info.param_sources),
         )
+        if info.is_lambda:
+            if not isinstance(info.node, ast.Lambda):
+                raise DataflowError(
+                    f"internal error: lambda info without a Lambda node: {info.key}"
+                )
+            aliases = dict(module.aliases)
+            aliases.update(info.extra_aliases)
+            ctx = _Ctx(
+                key=summary.key,
+                file=info.file,
+                function=info.name,
+                module=module,
+                class_key=info.class_key,
+                env={},
+                aliases=aliases,
+                local_funcs=dict(info.extra_local_funcs),
+                signature=summary.signature,
+            )
+            for display, source in summary.param_sources.items():
+                bare = display.lstrip("*")
+                ctx.env[bare] = _Val(taint=frozenset({_Flow(source, ())}))
+            value = self._eval_expr(info.node.body, ctx)
+            for flow in value.taint:
+                self._add_return(ctx, flow)
+            return self._finish(summary, ctx)
+        if not isinstance(info.node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            raise DataflowError(f"internal error: function info without a def node: {info.key}")
         local_aliases = _collect_imports(info.node.body, module.package)
         aliases = dict(module.aliases)
         aliases.update(local_aliases)
@@ -971,6 +1010,8 @@ class _Analyzer:
                 class_key = ctx.module.classes.get(name)
                 if class_key is not None:
                     return ("class", class_key)
+        if fval.lambda_key is not None:
+            return ("function", fval.lambda_key)
         target = fval.ref
         if target:
             class_key = self._resolve_class(target, ctx)
@@ -1179,7 +1220,14 @@ class _Analyzer:
 
     def _eval_expr(self, node: ast.expr, ctx: _Ctx) -> _Val:
         if isinstance(node, ast.Constant):
-            return _Val(const=node.value if isinstance(node.value, str) else None)
+            return _Val(
+                const=node.value if isinstance(node.value, str) else None,
+                int_const=(
+                    node.value
+                    if isinstance(node.value, int) and not isinstance(node.value, bool)
+                    else None
+                ),
+            )
         if isinstance(node, ast.Name):
             return self._eval_name(node, ctx)
         if isinstance(node, ast.Attribute):
@@ -1187,7 +1235,10 @@ class _Analyzer:
             return self._attribute_value(node.attr, recv, ctx, node)
         if isinstance(node, ast.Subscript):
             container = self._eval_expr(node.value, ctx)
-            self._eval_expr(node.slice, ctx)
+            key_value = self._eval_expr(node.slice, ctx)
+            resolved = self._resolve_subscript(container, key_value)
+            if resolved is not None:
+                return resolved
             return _Val(taint=container.taint)
         if isinstance(node, ast.Slice):
             slice_values: list[_Val] = []
@@ -1203,7 +1254,12 @@ class _Analyzer:
             return _Val(taint=taint, const=const)
         if isinstance(node, ast.UnaryOp):
             operand = self._eval_expr(node.operand, ctx)
-            return _Val(taint=operand.taint)
+            int_const: int | None = None
+            if isinstance(node.op, ast.USub) and operand.int_const is not None:
+                int_const = -operand.int_const
+            elif isinstance(node.op, ast.UAdd):
+                int_const = operand.int_const
+            return _Val(taint=operand.taint, int_const=int_const)
         if isinstance(node, ast.BoolOp):
             values = [self._eval_expr(value, ctx) for value in node.values]
             taint = self._union_val_taint(values)
@@ -1252,17 +1308,32 @@ class _Analyzer:
         if isinstance(node, ast.Call):
             return self._eval_call(node, ctx)
         if isinstance(node, ast.Lambda):
-            return _Val()
+            return self._eval_lambda(node, ctx)
         if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
             values = [self._eval_expr(element, ctx) for element in node.elts]
-            return _Val(taint=self._union_val_taint(values))
+            sequence: tuple[_Val, ...] | None = None
+            if isinstance(node, (ast.List, ast.Tuple)) and not any(
+                isinstance(element, ast.Starred) for element in node.elts
+            ):
+                sequence = tuple(values)
+            return _Val(taint=self._union_val_taint(values), sequence=sequence)
         if isinstance(node, ast.Dict):
             values = []
+            lookup: list[tuple[str, _Val]] = []
             for key, value in zip(node.keys, node.values, strict=True):
                 if key is not None:
-                    values.append(self._eval_expr(key, ctx))
-                values.append(self._eval_expr(value, ctx))
-            return _Val(taint=self._union_val_taint(values))
+                    key_value = self._eval_expr(key, ctx)
+                    values.append(key_value)
+                    value_value = self._eval_expr(value, ctx)
+                    values.append(value_value)
+                    if key_value.const is not None:
+                        lookup.append((key_value.const, value_value))
+                else:
+                    values.append(self._eval_expr(value, ctx))
+            return _Val(
+                taint=self._union_val_taint(values),
+                lookup=tuple(lookup) if lookup else None,
+            )
         if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp)):
             return self._eval_comprehension(node, ctx)
         if isinstance(node, ast.DictComp):
@@ -1276,10 +1347,74 @@ class _Analyzer:
             self._bind_target(node.target, named_value, ctx)
             return named_value
         if isinstance(node, ast.Yield):
-            return self._eval_expr(node.value, ctx) if node.value is not None else _Val()
+            item = self._eval_expr(node.value, ctx) if node.value is not None else _Val()
+            # Conservative generator approximation: yielded values are merged
+            # into this function's return summary (no separate generator-object
+            # state). Callers therefore see taint from any yield of the callee.
+            for flow in item.taint:
+                self._add_return(ctx, flow)
+            return item
         if isinstance(node, ast.YieldFrom):
-            return self._eval_expr(node.value, ctx)
+            delegated = self._eval_expr(node.value, ctx)
+            for flow in delegated.taint:
+                self._add_return(ctx, flow)
+            return delegated
         return _Val()
+
+    def _eval_lambda(self, node: ast.Lambda, ctx: _Ctx) -> _Val:
+        for default in (
+            *node.args.defaults,
+            *[item for item in node.args.kw_defaults if item is not None],
+        ):
+            self._eval_expr(default, ctx)
+        name = f"{ctx.function}.<lambda>@L{node.lineno}:{node.col_offset}"
+        key = f"{ctx.file}:{name}"
+        if key not in self.functions:
+            signature, ordered = _build_signature(node, drop_first=False)
+            param_sources = tuple(
+                (
+                    display,
+                    _Source(
+                        kind="parameter",
+                        file=ctx.file,
+                        function=key,
+                        line=node.lineno,
+                        detail=display,
+                    ),
+                )
+                for display, _bare in ordered
+            )
+            self.functions[key] = _FuncInfo(
+                key=key,
+                name=name,
+                file=ctx.file,
+                line=node.lineno,
+                node=node,
+                is_method=False,
+                class_key=ctx.class_key,
+                signature=signature,
+                param_sources=param_sources,
+                is_lambda=True,
+                extra_aliases=dict(ctx.aliases),
+                extra_local_funcs=dict(ctx.local_funcs),
+            )
+        return _Val(lambda_key=key)
+
+    @staticmethod
+    def _resolve_subscript(container: _Val, key_value: _Val) -> _Val | None:
+        if container.lookup is not None and key_value.const is not None:
+            for name, value in container.lookup:
+                if name == key_value.const:
+                    return replace(value, taint=_merge_taint(value.taint, container.taint))
+            return None
+        if container.sequence is not None and key_value.int_const is not None:
+            index = key_value.int_const
+            length = len(container.sequence)
+            if -length <= index < length:
+                element = container.sequence[index]
+                return replace(element, taint=_merge_taint(element.taint, container.taint))
+            return None
+        return None
 
     def _union_val_taint(self, values: Iterable[_Val]) -> frozenset[_Flow]:
         combined: set[_Flow] = set()
@@ -1864,9 +1999,15 @@ class _Analyzer:
         collected.setdefault(key, AuditFinding(severity, code, base_message, field))
         files = {source.file, sink.file}
         for frame in flow.chain:
-            files.add(frame.rsplit(":", 1)[0])
+            files.add(frame.split(":", 1)[0])
         if len(files) > 1:
-            origin = f"{source.file}:{source.function.rsplit(':', 1)[-1]}"
+            prefix = source.file + ":"
+            origin_qual = (
+                source.function[len(prefix) :]
+                if source.function.startswith(prefix)
+                else source.function
+            )
+            origin = f"{source.file}:{origin_qual}"
             frames = [origin, *flow.chain, f"{sink.file}:{sink.function}"]
             collapsed: list[str] = []
             for frame in frames:

@@ -211,7 +211,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _print_json(payload: dict[str, Any]) -> None:
-    print(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True))
+    # ASCII-only JSON is valid JSON and its parsed object (and therefore every
+    # digest) is identical to the UTF-8 form. It also keeps machine output
+    # writable on consoles with legacy code pages (for example cp936 on
+    # Windows): no non-ASCII bytes are emitted, so redirection cannot corrupt
+    # the document or raise UnicodeEncodeError.
+    print(json.dumps(payload, ensure_ascii=True, indent=2, sort_keys=True))
 
 
 def _emit_error(command: str, json_output: bool, exc: Exception, exit_code: int) -> int:
@@ -438,16 +443,18 @@ def _cmd_callgraph(args: argparse.Namespace) -> int:
 def _cmd_sbom(args: argparse.Namespace) -> int:
     requirements = load_requirements(args.requirements)
     sbom = build_cyclonedx_sbom(requirements, source_name=args.requirements)
-    text = json.dumps(sbom, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    file_text = json.dumps(sbom, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
     if args.output:
         try:
-            atomic_write_text(args.output, text)
+            atomic_write_text(args.output, file_text)
         except OSError as exc:
             raise SigningError(f"cannot write SBOM {args.output}: {exc}") from exc
         if not args.json_output:
             print(f"SBOM: {args.output}")
             return EXIT_OK
-    print(text, end="")
+    # stdout is ASCII-only JSON for the same legacy-console reason as _print_json;
+    # the --output file stays UTF-8.
+    print(json.dumps(sbom, ensure_ascii=True, indent=2, sort_keys=True))
     return EXIT_OK
 
 
