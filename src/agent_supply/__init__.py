@@ -2,6 +2,15 @@
 
 from __future__ import annotations
 
+from .advisories import (
+    Advisory,
+    AdvisoryFeed,
+    AdvisoryFeedError,
+    AdvisoryRange,
+    advisory_findings,
+    load_advisory_feed,
+    parse_advisory_feed,
+)
 from .ast_audit import PermissionMismatchError, SkillAuditError, audit_skill_dir
 from .audit import audit_manifest, audit_network_permissions, audit_permission_paths
 from .dataflow import (
@@ -119,6 +128,10 @@ from .version import __version__
 
 __all__ = [
     "POPULAR_PACKAGES",
+    "Advisory",
+    "AdvisoryFeed",
+    "AdvisoryFeedError",
+    "AdvisoryRange",
     "AuditFinding",
     "AuditReport",
     "CallGraph",
@@ -163,6 +176,7 @@ __all__ = [
     "TyposquattingError",
     "VerificationResult",
     "__version__",
+    "advisory_findings",
     "analyze_dataflow",
     "audit_manifest",
     "audit_mcp",
@@ -185,6 +199,7 @@ __all__ = [
     "find_typosquat",
     "generate_seed",
     "levenshtein_distance",
+    "load_advisory_feed",
     "load_manifest",
     "load_payload",
     "load_private_key",
@@ -193,6 +208,7 @@ __all__ = [
     "load_requirements",
     "load_signature",
     "load_trust_policy",
+    "parse_advisory_feed",
     "parse_manifest",
     "parse_manifest_bytes",
     "parse_mcp",

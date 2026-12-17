@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from .advisories import load_advisory_feed
 from .ast_audit import PermissionMismatchError, SkillAuditError, audit_skill_dir
 from .dataflow import DataflowError, DataflowResult, analyze_dataflow, build_call_graph
 from .dependencies import DependencyAuditor, build_cyclonedx_sbom, load_requirements
@@ -159,6 +160,15 @@ def build_parser() -> argparse.ArgumentParser:
     _add_json(callgraph)
 
     audit_deps.add_argument("requirements", help="requirements.txt")
+    audit_deps.add_argument(
+        "--advisories",
+        default=None,
+        metavar="FILE",
+        help=(
+            "offline user-supplied OSV/compact advisory snapshot to match pinned versions "
+            "against (never fetched from a network service)"
+        ),
+    )
     unknown = audit_deps.add_mutually_exclusive_group()
     unknown.add_argument(
         "--ignore-unknown",
@@ -416,28 +426,43 @@ def _cmd_sbom(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _format_advisory_provenance(feed: Any) -> str:
+    provenance = feed.to_provenance()
+    retrieved = provenance["retrieved_at"] if provenance["retrieved_at"] else "unknown"
+    return (
+        f"Advisory feed: source={provenance['source']} retrieved_at={retrieved} "
+        f"digest={provenance['digest']} ({provenance['advisory_count']} advisory record(s); "
+        "offline user-supplied snapshot, not live threat intelligence)"
+    )
+
+
 def _cmd_audit_deps(args: argparse.Namespace) -> int:
     requirements = load_requirements(args.requirements)
+    feed = load_advisory_feed(args.advisories) if args.advisories else None
     try:
         report = DependencyAuditor().audit(
             requirements,
             source=args.requirements,
             ignore_unknown=args.ignore_unknown,
             fail_on_unknown=args.fail_on_unknown,
+            advisories=feed,
         )
     except TyposquattingError as exc:
         report = exc.report
     if args.json_output:
-        _print_json(
-            {
-                "command": "audit-deps",
-                "requirements": args.requirements,
-                **report.to_dict(),
-                "exit_code": report.exit_code,
-            }
-        )
+        payload: dict[str, Any] = {
+            "command": "audit-deps",
+            "requirements": args.requirements,
+            **report.to_dict(),
+            "exit_code": report.exit_code,
+        }
+        if feed is not None:
+            payload["advisory_feed"] = feed.to_provenance()
+        _print_json(payload)
     else:
         print(_format_audit(report, args.requirements))
+        if feed is not None:
+            print(_format_advisory_provenance(feed))
     return report.exit_code
 
 

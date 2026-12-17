@@ -6,7 +6,7 @@ import re
 import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, quote, urlsplit
 
 from .models import AuditFinding, AuditReport, PayloadError
@@ -18,6 +18,9 @@ from .typosquat import (
 )
 from .util import canonical_json
 from .version import __version__
+
+if TYPE_CHECKING:
+    from .advisories import AdvisoryFeed
 
 DEFAULT_PRIVATE_PREFIXES = (
     "internal-",
@@ -524,6 +527,7 @@ class DependencyAuditor:
         source: str = "<requirements>",
         ignore_unknown: bool = False,
         fail_on_unknown: bool = False,
+        advisories: AdvisoryFeed | None = None,
     ) -> AuditReport:
         findings: list[AuditFinding] = []
         seen: dict[tuple[str, str, str | None], int] = {}
@@ -626,6 +630,10 @@ class DependencyAuditor:
                     f"dependencies[{match.dependency}]",
                 )
             )
+        if advisories is not None:
+            from .advisories import advisory_findings
+
+            findings.extend(advisory_findings(requirements, advisories))
         if not findings:
             findings.append(
                 AuditFinding(
@@ -772,7 +780,11 @@ def load_requirements(path: str | Path) -> RequirementSet:
 
 
 def audit_requirements_file(
-    path: str | Path, *, ignore_unknown: bool = False, fail_on_unknown: bool = False
+    path: str | Path,
+    *,
+    ignore_unknown: bool = False,
+    fail_on_unknown: bool = False,
+    advisories: AdvisoryFeed | None = None,
 ) -> AuditReport:
     requirements = load_requirements(path)
     return DependencyAuditor().audit(
@@ -780,6 +792,7 @@ def audit_requirements_file(
         source=str(path),
         ignore_unknown=ignore_unknown,
         fail_on_unknown=fail_on_unknown,
+        advisories=advisories,
     )
 
 
