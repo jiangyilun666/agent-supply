@@ -473,8 +473,9 @@ Scope and bounds:
   per function and reported findings at 200; summaries are iterated for at most
   8 fixpoint passes. All caps are deterministic;
 - the call graph covers local modules and relative imports (`import x`,
-  `from .x import y`, packages with `__init__.py`, class methods and nested
-  functions); calls into third-party packages are not resolved.
+  `from .x import y`, packages with `__init__.py`, class methods, nested
+  functions and lambdas, named like `tool.py:handler.<lambda>@L3:8`); calls into
+  third-party packages are not resolved.
 
 Sources:
 
@@ -520,8 +521,26 @@ Propagation: assignments (chained, annotated, augmented), element-wise and
 conservative unpacking, f-strings/`str.format`/`%`/`+`, calls (taint propagates
 through unknown/external calls and returned values), containers, attribute and
 subscript access, `for`/`while` loops, comprehensions, `with ... as`,
-`if`/`try`/`match` branch merging, `yield`/`await`, and interprocedural
-parameter/return flows through per-function summaries across local modules.
+`if`/`try`/`match` branch merging, `await`, and interprocedural parameter/return
+flows through per-function summaries across local modules.
+
+Callable resolution: local function/method/class references, imported aliases,
+and **lambda expressions**. Lambdas are analyzed as nested functions: their
+parameters are entry sources, defaults are evaluated in the enclosing scope, and
+the body is summarized like a nested `def` (`f = lambda c: os.system(c); f(x)`,
+`(lambda c: os.system(c))(x)`, `lambda c=input(): os.system(c)`, and lambdas
+stored in containers are all resolved). Constant-key dict lookups and
+constant-index list/tuple lookups also resolve callable values:
+`fns = {"e": eval}; fns["e"](x)`, `seq = [os.system]; seq[0](x)`,
+`pair = (os.system,); pair[-1](x)`, and nested lookups work; constant keys and
+indices are propagated through variables (`key = "e"; fns[key](x)`).
+
+Generators: `yield x` and `yield from x` merge the yielded taint into the
+function's return summary (a conservative approximation with no separate
+generator-object state). A generator call result is therefore treated as
+tainted when any of its yields or returns is. This catches
+`for y in gen(x): os.system(y)`, `async for`, and `yield from` chains across
+functions, at the cost of over-approximating when a generator is never iterated.
 
 What still escapes (honest limits):
 
@@ -533,15 +552,25 @@ What still escapes (honest limits):
 - reflection beyond statically resolvable `getattr`: dynamic attribute chains,
   `vars()`/`globals()`/`__dict__` lookups, `operator.attrgetter`, `functools`
   partials, and `getattr` on objects whose type is not tracked;
+- callables obtained through container operations other than constant-key dict /
+  constant-index list-or-tuple subscript: `dict.get`, `pop`, iteration or
+  unpacking (`key, fn = next(iter(fns.items()))`, `for fn in [os.system]:`),
+  non-constant keys/indices, callables passed as arguments to or returned from
+  functions (summaries propagate taint, not callable identity — e.g.
+  `apply(os.system, x)` or `get_runner()(x)`), and callables stored on objects
+  or as class attributes (`class C: run = lambda self, c: ...` — class bodies
+  are not executed, so those lambdas are not summarized);
 - flows through instance attributes (`self.x = ...` in one method, read in
-  another), closure free variables that read enclosing locals, class/module
+  another), closure free variables that read enclosing locals (this includes
+  lambda bodies that read a variable from an enclosing function), class/module
   mutable state reached through aliases, and aliasing through external
   libraries;
 - data flowing through third-party libraries whose semantics are not modelled;
 - anything beyond the caps listed above, and all the usual static-analysis
   soundness gaps. The analysis is deliberately conservative in some places
-  (every parameter is a source) and under-approximate in others. Use it to
-  catch common flows; it is not a guarantee.
+  (every parameter is a source, generator results are over-approximated) and
+  under-approximate in others. Use it to catch common flows; it is not a
+  guarantee.
 
 `audit_skill_dir` appends these findings to its report (sorted with the other
 findings). Taint errors make `agent-supply audit <dir>` exit `1` even when the
@@ -675,7 +704,7 @@ and `build_supply_attestation(path, issued_at=None)` emit an **unsigned**
 ## Development
 
 ```bash
-pytest                  # 512 tests; coverage fails below 95% (measured 97.8% on Python 3.11.2)
+pytest                  # 529 tests; coverage fails below 95% (measured 97.7% on Python 3.11.2)
 ruff check .
 ruff format --check .
 mypy
@@ -749,6 +778,24 @@ agent-supply/
     ├── test_typosquat.py
     └── test_util.py
 ```
+
+## Related projects
+
+These are separate projects with their own codebases and release cycles.
+`agent-supply` has no runtime dependency on them and does not import them; the
+link is at the format level through the Supply Attestation and the evidence
+pack, which are coordinated across repositories rather than bundled here.
+
+- [omni-guard](https://github.com/jiangyilun666/omni-guard) — policy guard and
+  audit-event producer; its evidence id formula commits to an agent-supply
+  `attestationDigest` (as `supplyDigest`).
+- [omni-receipt](https://github.com/jiangyilun666/omni-receipt) — receipt chain
+  and evidence-pack verifier; an evidence pack carries the Supply Attestation
+  and checks its digest against the receipt and guard audit trail.
+- [omni](https://github.com/jiangyilun666/omni) — umbrella project for this
+  family of tools.
+- [agent-contract](https://github.com/jiangyilun666/agent-contract) — separate
+  contract/formal-verification project; not a dependency of agent-supply.
 
 ## License
 

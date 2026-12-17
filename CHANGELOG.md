@@ -29,6 +29,13 @@ All notable changes are recorded here. The project follows semantic versioning.
     call chain), and `dynamic-code-execution` (warning) for runtime-constructed
     sink targets even when untainted (`__import__("sub"+"process")`,
     `getattr(os, "sys"+"tem")`).
+  - Callables and generators: lambda bodies are analyzed as nested functions
+    (assigned, inline, defaulted, and container-stored lambdas are resolved);
+    constant-key dict and constant-index list/tuple lookups resolve callable
+    values (`fns = {"e": eval}; fns["e"](x)`, `[os.system][0](x)`); `yield` and
+    `yield from` values are merged into the callee's return summary so taint
+    reaches generator consumers (`for y in gen(x): ...`, `async for`,
+    cross-function `yield from` chains) as a conservative approximation.
   - `audit_skill_dir` now appends dataflow findings to its report; taint errors
     fail `agent-supply audit <dir>` (exit `1`) even without a capability
     mismatch. `examples/safe-skill` stays clean.
@@ -54,8 +61,12 @@ All notable changes are recorded here. The project follows semantic versioning.
   `agent-supply attest <path> [--issued-at ISO] [--out FILE] [--json]`.
   The cross-repo canonical test vector is pinned in `tests/test_attestation.py`.
 - New test modules: `tests/test_dataflow.py`, `tests/test_advisories.py`,
-  `tests/test_attestation.py`; suite now has 512 tests (97.76% line coverage on
+  `tests/test_attestation.py`; suite now has 529 tests (97.70% line coverage on
   Python 3.11.2).
+- README "Related projects" section links the sibling projects (omni-guard,
+  omni-receipt, omni, agent-contract) and states the relationship honestly:
+  separate projects, no runtime dependency, format-level link through the
+  Supply Attestation / evidence pack.
 
 ### Changed
 
@@ -64,15 +75,23 @@ All notable changes are recorded here. The project follows semantic versioning.
   format, offline-advisory provenance, and the honest static-analysis limits
   (the stale "dynamic imports are not analyzable" wording now states what is
   detected and what still escapes).
-- `KNOWN_ISSUES.md` and `SECURITY.md` updated for dataflow bounds, offline
-  advisory snapshots, and unsigned attestations.
+- Machine JSON written to stdout (`--json` output and `sbom` on stdout) is now
+  ASCII-only JSON (`ensure_ascii=True`). Parsed objects and digests are
+  unchanged, and redirecting stdout on consoles with legacy code pages (for
+  example cp936/gbk on Windows) can no longer corrupt the document or raise
+  `UnicodeEncodeError`. `attest --out` and `sbom --output` files remain UTF-8.
+- `KNOWN_ISSUES.md` and `SECURITY.md` updated for dataflow bounds and escapes,
+  offline advisory snapshots, and unsigned attestations.
 
 ### Notes
 
 - Dataflow analysis is a bounded static approximation: native extensions,
   encoded payloads, reflection beyond statically resolvable `getattr`, instance
-  attributes, closure free variables, flows through unmodelled libraries, and
-  anything beyond the documented caps still escape.
+  attributes, closure free variables (including lambda bodies reading enclosing
+  locals), class bodies / class-attribute lambdas, callables obtained through
+  container operations other than constant-key/constant-index subscript, flows
+  through unmodelled libraries, and anything beyond the documented caps still
+  escape. Generator handling is conservative (yields merged into returns).
 - All new modules use the Python standard library only; runtime dependencies
   remain zero.
 

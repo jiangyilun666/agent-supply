@@ -45,13 +45,20 @@ descriptors. It:
 - **Static analysis only, in two bounded passes.** Capability detection sees
   literal imports/calls; dataflow adds bounded interprocedural taint tracking.
   It detects resolved `__import__`/`importlib`/`getattr` sinks reached by
-  untrusted input and warns about dynamically constructed sink targets. Native
-  extensions, encoded/obfuscated payloads, reflection beyond statically
-  resolvable `getattr`, instance attributes, closure free variables, flows
-  through unmodelled libraries, and flows beyond the documented caps (file
-  count/size, taint-set/chain/sink caps, fixpoint passes) still escape. Unknown
-  `open` modes are treated conservatively as read+write. See README section 8
-  and `KNOWN_ISSUES.md`.
+  untrusted input, warns about dynamically constructed sink targets, analyzes
+  lambda bodies as nested functions, resolves constant-key dict /
+  constant-index list-or-tuple callable lookups, and merges `yield`/`yield
+  from` values into the callee's return summary (a conservative generator
+  approximation). Native extensions, encoded/obfuscated payloads, reflection
+  beyond statically resolvable `getattr`, instance attributes, closure free
+  variables (including lambda bodies reading enclosing locals), class bodies /
+  class-attribute lambdas, callables obtained through other container
+  operations (`dict.get`, `pop`, iteration/unpacking, non-constant keys),
+  callables passed as arguments to or returned from functions, flows through
+  unmodelled libraries, and flows beyond the documented caps
+  (file count/size, taint-set/chain/sink caps, fixpoint passes) still escape.
+  Unknown `open` modes are treated conservatively as read+write. See README
+  section 8 and `KNOWN_ISSUES.md`.
 - **No runtime enforcement.** Findings, taint reports and `sandbox_policy_hint`
   are advisory; enforcement depends on `agent-sandbox` or the host runtime.
 - **Offline advisory snapshots are not live threat intelligence.** Advisory
