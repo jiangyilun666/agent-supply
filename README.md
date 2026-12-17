@@ -1,6 +1,6 @@
-# agent-supply V5.0.0
+# agent-supply V5.1.0
 
-**MCP/Skill supply-chain AST policy engine with static taint/dataflow analysis, typosquatting detection, offline advisory matching, unsigned supply attestations, and sandbox policy hints.**
+**MCP/Skill supply-chain AST policy engine with static taint/dataflow analysis, typosquatting detection, offline advisory matching, Ed25519-signable supply attestations, and sandbox policy hints.**
 
 > **WARNING — reference cryptography only.** The Ed25519 implementation in this
 > repository is for tests, offline verification, and protocol reference. For
@@ -25,9 +25,14 @@
   bypasses; it does not prove absence of flows, and native extensions,
   generated/encoded payloads, and reflection that cannot be resolved statically
   still escape (see section 8).
-- **Attestations are unsigned.** The Supply Attestation is a deterministic
-  audit record whose digest is meant to be committed to by a signed guard event
-  or receipt chain; the document itself carries no signature.
+- **Attestation signatures prove key possession, not audit honesty.** A Supply
+  Attestation is a deterministic audit record. It can optionally carry a
+  reference-grade Ed25519 signature (`signature` member) over its digest; a
+  valid signature only shows that the holder of the pinned private key signed
+  that digest. It does not prove that the audit result is honest or complete,
+  and key custody/pinning is the verifier's responsibility. Unsigned
+  attestations remain accepted by the builder and are reported as
+  unsigned/invalid by `verify-attestation`.
 
 ## Limitations
 
@@ -78,6 +83,29 @@ shipping as `reqeusts`. V4 moves the enforcement boundary:
  JSON payload ──────▶ Ed25519 signature + publisher DID ──▶ trust policy
                     └▶ local Receipt (Rekor integration external)
 ```
+
+## V5.1 additions
+
+- **Signed Supply Attestation** (`attestation.py`): optional top-level
+  `signature: {"alg": "Ed25519", "keyId": "...", "value": "<unpadded base64url>"}`
+  over the domain-separated message
+  `"agent-supply-v1:attestation:" + attestationDigest`. `attestationDigest` is
+  computed over the body excluding **both** `attestationDigest` and `signature`,
+  so signing never changes the digest, supply digest or evidence id.
+  Library: `sign_supply_attestation(attestation, private_key_path)` (returns a
+  signed copy, does not mutate the input) and
+  `verify_supply_attestation(attestation, public_key_path)` (checks digest +
+  signature; reports unsigned attestations clearly).
+- **CLI**: `agent-supply attest <path> ... --signing-key FILE` signs with an
+  existing `keygen` private key file; new
+  `agent-supply verify-attestation <attestation.json> --public-key FILE [--json]`
+  exits `0` valid, `1` invalid/unsigned (says which), `2` malformed
+  file/key. Unsigned `attest` still works.
+- **Vector B** (fixed test-only key, shared with the omni-receipt WebCrypto
+  tests) is pinned in `tests/test_attestation_signing.py`; tamper, wrong-key,
+  unsigned, key-file-error, non-ASCII stdout and CLI round-trip tests added.
+- Version 5.1.0; README link to the end-to-end demo repository
+  [omni-evidence-demo](https://github.com/jiangyilun666/omni-evidence-demo).
 
 ## V5.0 additions
 
@@ -189,10 +217,16 @@ agent-supply callgraph examples/safe-skill --json
 agent-supply audit-deps examples/requirements/insecure-requirements.txt \
   --advisories advisories.snapshot.json
 
-# 10. Unsigned Supply Attestation (deterministic for a fixed --issued-at).
+# 10. Supply Attestation (deterministic for a fixed --issued-at; optionally signed).
 agent-supply attest examples/safe-skill \
   --issued-at 2026-12-17T00:00:00Z --out attestation.json
 agent-supply attest examples/safe-skill --issued-at 2026-12-17T00:00:00Z --json
+
+# 11. Signed Supply Attestation + verification against a pinned public key.
+agent-supply attest examples/safe-skill \
+  --issued-at 2026-12-17T00:00:00Z --signing-key demo.key --out signed.json
+agent-supply verify-attestation signed.json --public-key demo.pub
+agent-supply verify-attestation signed.json --public-key demo.pub --json
 ```
 
 Run the full demo suite:
@@ -211,7 +245,8 @@ agent-supply verify-receipt --receipt RECEIPT --payload PAYLOAD --public-key KEY
 agent-supply audit <skill-directory|server.json> [--type TYPE] [--json]
 agent-supply dataflow <directory> [--call-graph] [--json]
 agent-supply callgraph <directory> [--json]
-agent-supply attest <skill-directory> [--issued-at ISO] [--out FILE] [--json]
+agent-supply attest <skill-directory> [--issued-at ISO] [--out FILE] [--signing-key FILE] [--json]
+agent-supply verify-attestation <attestation.json> --public-key FILE [--json]
 agent-supply sbom <requirements.txt> [--output PATH] [--json]
 agent-supply audit-deps <requirements.txt> [--ignore-unknown | --fail-on-unknown] [--advisories FILE] [--json]
 ```
@@ -222,7 +257,8 @@ agent-supply audit-deps <requirements.txt> [--ignore-unknown | --fail-on-unknown
 | `audit` MCP file | declaration audit passes | declaration errors | unreadable / parse / schema error; skill manifest files are rejected |
 | `dataflow` | no dataflow errors (warnings allowed) | taint/cross-file errors | unreadable / parse / size / count error |
 | `callgraph` | graph built | — | unreadable / parse / size / count error |
-| `attest` | verdict `pass` | verdict `fail` (attestation still written/printed) | audit error, bad `--issued-at`, write failure |
+| `attest` | verdict `pass` | verdict `fail` (attestation still written/printed) | audit error, bad `--issued-at`, bad/missing signing key, write failure |
+| `verify-attestation` | digest and Ed25519 signature verified | invalid digest/signature, wrong key, or unsigned attestation | malformed attestation/public-key file, unreadable file |
 | `sign` | signed + Receipt written | — | key, payload, write, or overwrite failure |
 | `verify` | signature, DID, policy, digest valid | tampered / wrong key / denied DID | malformed signature/key/payload/policy |
 | `verify-receipt` | Receipt binding + signature + DID valid | receipt tampered / denied DID | malformed receipt/payload/key/policy |
@@ -624,11 +660,12 @@ printed in text mode, together with `offline_snapshot: true` and the advisory
 count. A malformed or unreadable feed is an input error (exit `2`), never a
 silent skip. Feed size (8 MiB) and entry count (5000) are bounded.
 
-## 10. Supply Attestation (unsigned): `attestation.py`
+## 10. Supply Attestation (optionally signed): `attestation.py`
 
-`agent-supply attest <skill-directory> [--issued-at ISO] [--out FILE] [--json]`
-and `build_supply_attestation(path, issued_at=None)` emit an **unsigned**
-`attestationVersion 1` document:
+`agent-supply attest <skill-directory> [--issued-at ISO] [--out FILE] [--signing-key FILE] [--json]`
+and `build_supply_attestation(path, issued_at=None)` emit an `attestationVersion 1`
+document. `build_supply_attestation` returns it unsigned; `--signing-key` (or
+`sign_supply_attestation`) adds an optional top-level `signature` member:
 
 ```json
 {
@@ -646,15 +683,17 @@ and `build_supply_attestation(path, issued_at=None)` emit an **unsigned**
   "verdict": "pass",
   "summary": {"errors": 0, "warnings": 0, "info": 1},
   "findings": [{"severity": "info", "code": "ast-audit-clean", "message": "...", "field": ""}],
-  "attestationDigest": "<64 hex>"
+  "attestationDigest": "<64 hex>",
+  "signature": {"alg": "Ed25519", "keyId": "sha256:<64 hex>", "value": "<unpadded base64url of 64 bytes>"}
 }
 ```
 
 - `attestationDigest = sha256_hex(canonicalJson(body))` where `body` is every
-  field except `attestationDigest` and
+  field except `attestationDigest` **and** `signature`, and
   `canonicalJson = json.dumps(value, ensure_ascii=False, sort_keys=True,
   separators=(",", ":"))`. `attestation_digest(attestation)` computes it and
-  ignores any supplied `attestationDigest` field.
+  ignores any supplied `attestationDigest`/`signature` members. Signing
+  therefore never changes the digest, supply digest or evidence id.
 - The builder NFC-normalizes strings and replaces control characters (`< 0x20`)
   with a space before hashing; the digest is computed over the stored body
   without further normalization, so re-inserting control characters or NFD text
@@ -670,14 +709,59 @@ and `build_supply_attestation(path, issued_at=None)` emit an **unsigned**
 - `issuedAt` is normalized to UTC `YYYY-MM-DDTHH:MM:SS.mmmZ`; output is
   deterministic for a fixed `--issued-at`. `--json` prints the attestation
   object itself (not a wrapper); `--out` writes the same JSON pretty-printed
-  with sorted keys (it still hashes to the same canonical digest).
-- The attestation is **unsigned**. Its digest is what an external signed guard
-  event or receipt chain should commit to; on its own it proves only that the
-  audit result was not altered after the digest was recorded. The cross-repo
-  canonical test vector is pinned in `tests/test_attestation.py`
+  with sorted keys (it still hashes to the same canonical digest). Machine JSON
+  on stdout is ASCII-only (`\uXXXX` escapes) so it is safe to redirect on
+  legacy Windows code pages; `--out` files are UTF-8.
+- **Signing**: `sign_supply_attestation(attestation, private_key_path)` returns a
+  signed copy (the input mapping is not mutated; a missing `attestationDigest` is
+  filled in on the copy and a mismatching one raises `AttestationError`). It
+  uses the existing `keygen` JSON private key file (`key_id`, Ed25519 seed):
+  `signature.keyId` is that `key_id`, and `signature.value` is the unpadded
+  base64url encoding of the 64-byte Ed25519 signature over the UTF-8 bytes of
+  `"agent-supply-v1:attestation:" + attestationDigest` (64 lowercase hex).
+  Ed25519 is deterministic, so a fixed `--issued-at` + key + input yields
+  identical output.
+- **Verification**: `verify_supply_attestation(attestation, public_key_path)`
+  (CLI: `verify-attestation <attestation.json> --public-key FILE [--json]`)
+  recomputes the digest, requires it to equal the stored `attestationDigest`,
+  requires `signature` to contain exactly `alg`, `keyId` and `value` with
+  `alg == "Ed25519"`, `keyId` equal to the supplied public key file's `key_id`
+  and `value` decoding to 64 bytes, then verifies the signature with the pinned
+  public key file. It returns `AttestationVerificationResult` (`valid`, `signed`,
+  `reason`, `digest`, `key_id`). An unsigned attestation returns `valid=False`,
+  `signed=False` and a reason that says it is unsigned; a well-formed but
+  forged/wrong-key signature returns `signed=True`, `valid=False`. Malformed
+  attestation/key files raise `AttestationError` / `KeyFileError`.
+- CLI exit codes: `attest` exits `0` for `pass`, `1` for `fail` (the document is
+  still produced), `2` for audit/bad `--issued-at`/key/write errors;
+  `verify-attestation` exits `0` when valid, `1` for a tampered/wrong-key/unsigned
+  attestation (the message says which), `2` for unreadable or malformed
+  attestation/key files.
+- **Honest limits.** Ed25519 here is the repository's **reference
+  implementation** — not constant-time and not production-grade; use cosign,
+  `cryptography`, or an HSM-backed key for real signing, and treat keys as
+  test/reference-grade. **Key custody and pinning are the verifier's job:**
+  `verify-attestation` trusts exactly the public key file you pass; it does not
+  fetch keys, resolve DIDs, consult a trust policy, check revocation, or prove
+  freshness. The signature proves possession of the private key and integrity
+  of the digest/body since signing — it does **not** prove that the audit result
+  is honest or complete, that the signer actually ran this tool, or that the
+  skill is safe (the signer can sign any body). There is no timestamp or
+  transparency here; combine with receipts, Rekor/SCITT, or independent
+  witnesses for that. Unsigned attestations remain accepted by the builder and
+  by existing consumers.
+- **Cross-repo vectors.** The round-1 digest vector is pinned in
+  `tests/test_attestation.py`
   (`attestationDigest = e74512d661c01e3e3f2974e306fe2bade6cd3ee210f7594c568402419be9df95`).
-- CLI exit code: `0` for `pass`, `1` for `fail` (the document is still produced),
-  `2` for audit/input/write errors.
+  The signing vector B — fixed **test-only** seed
+  `AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8`, public key
+  `A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg`, message
+  `agent-supply-v1:attestation:e74512d661c01e3e3f2974e306fe2bade6cd3ee210f7594c568402419be9df95`,
+  signature
+  `BJjebqZOjKWUAKCIFIhgtS9ze3z_9IJSA-ronjwe1OwenLLGIlpmeyZkAmfLHtRfoBzBfx_PBdsNeWQv26PKBg`
+  — is pinned in `tests/test_attestation_signing.py` and cross-checked against
+  the Node WebCrypto implementation in omni-receipt. The same public key maps to
+  JWK `{"kty": "OKP", "crv": "Ed25519", "x": "<public_key>"}`.
 
 ## Security limitations
 
@@ -695,8 +779,11 @@ and `build_supply_attestation(path, issued_at=None)` emit an **unsigned**
 - Advisory matching is only as good as the user-supplied snapshot and its
   version metadata; it does not fetch, verify signatures on, or track updates
   of the feed.
-- Supply Attestations are unsigned. The digest is an integrity commitment to be
-  signed elsewhere (guard events / receipt chains), not proof of authorship.
+- Supply Attestation signatures are optional and reference-grade. A valid
+  signature proves possession of the pinned private key and integrity of the
+  signed digest/body; it does not prove the audit was honest or complete, and
+  key custody/pinning is the verifier's job (section 10). Unsigned attestations
+  remain possible and are reported as unsigned/invalid by `verify-attestation`.
 - Receipt generation is local. Without Rekor (or an equivalent external
   witness), the Receipt cannot prove global transparency or non-equivocation.
 - A trust policy is only as strong as its distribution and review process.
@@ -704,7 +791,7 @@ and `build_supply_attestation(path, issued_at=None)` emit an **unsigned**
 ## Development
 
 ```bash
-pytest                  # 529 tests; coverage fails below 95% (measured 97.7% on Python 3.11.2)
+pytest                  # 544 tests; coverage fails below 95% (measured 97.77% on Python 3.11.2)
 ruff check .
 ruff format --check .
 mypy
@@ -762,6 +849,7 @@ agent-supply/
     ├── test_advisories.py
     ├── test_ast_audit.py
     ├── test_attestation.py
+    ├── test_attestation_signing.py
     ├── test_audit.py
     ├── test_cli.py
     ├── test_dataflow.py
@@ -790,8 +878,14 @@ pack, which are coordinated across repositories rather than bundled here.
   audit-event producer; its evidence id formula commits to an agent-supply
   `attestationDigest` (as `supplyDigest`).
 - [omni-receipt](https://github.com/jiangyilun666/omni-receipt) — receipt chain
-  and evidence-pack verifier; an evidence pack carries the Supply Attestation
-  and checks its digest against the receipt and guard audit trail.
+  and evidence-pack verifier; an evidence pack carries the (optionally signed)
+  Supply Attestation and checks its digest and Ed25519 signature against the
+  receipt and guard audit trail with pinned keys.
+- [omni-evidence-demo](https://github.com/jiangyilun666/omni-evidence-demo) —
+  end-to-end demonstration that runs agent-supply, omni-guard and omni-receipt
+  together as one story, including a signed Supply Attestation and an evidence
+  pack. Separate project; no runtime dependency — the demo invokes this
+  repository's CLI/source by path.
 - [omni](https://github.com/jiangyilun666/omni) — umbrella project for this
   family of tools.
 - [agent-contract](https://github.com/jiangyilun666/agent-contract) — separate

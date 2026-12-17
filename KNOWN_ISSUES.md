@@ -1,6 +1,6 @@
 # Known Issues
 
-**Current line: 5.0.x.** This is a list of known limits, not a roadmap promise.
+**Current line: 5.1.x.** This is a list of known limits, not a roadmap promise.
 Items are re-checked against the current source.
 
 ## Static analysis and dataflow
@@ -70,11 +70,20 @@ Items are re-checked against the current source.
 
 ## Attestations
 
-10. **Supply Attestations are unsigned.** `attestationVersion 1` is an unsigned,
-   deterministic audit record. Its digest is an integrity commitment intended to
-   be signed by an external guard event or receipt chain; the document alone
-   does not prove who produced it, and anyone can recompute a digest for a
-   different skill directory with the same builder.
+10. **Supply Attestation signatures are optional, reference-grade, and prove
+    key possession only.** `attestationVersion 1` can carry an Ed25519
+    `signature` member (over `"agent-supply-v1:attestation:" +
+    attestationDigest`); the builder still emits unsigned attestations and
+    `verify-attestation` reports them as unsigned/invalid (exit `1`). The
+    Ed25519 implementation is pure Python and not constant-time; keys are
+    test/reference-grade. `verify-attestation` trusts exactly the public key
+    file passed with `--public-key`: it does not fetch keys, resolve DIDs,
+    consult a trust policy, check revocation, or prove freshness — key custody
+    and pinning are the verifier's job. A valid signature proves possession of
+    the private key and integrity of the digest/body since signing; it does
+    **not** prove that the audit was honest or complete, that the signer ran
+    this tool, or that the skill is safe. There is no timestamp or transparency
+    layer; combine with receipts, Rekor/SCITT, or independent witnesses.
 11. **`skill.files` covers what the audit read.** It lists `manifest.json` and
     the audited `.py` sources only; other files in the directory (data files,
     templates, extension modules, native binaries) are not hashed. The directory

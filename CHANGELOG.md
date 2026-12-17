@@ -2,6 +2,52 @@
 
 All notable changes are recorded here. The project follows semantic versioning.
 
+## [5.1.0] - 2026-12-17
+
+### Added
+
+- **Signed Supply Attestation** (`attestationVersion 1`): optional top-level
+  `signature: {"alg": "Ed25519", "keyId": "...", "value": "<unpadded base64url>"}`
+  over the domain-separated message
+  `"agent-supply-v1:attestation:" + attestationDigest`, where `value` is the
+  unpadded base64url encoding of the 64-byte Ed25519 signature.
+  `attestationDigest` is computed over the body excluding **both**
+  `attestationDigest` and `signature`, so signing does not change the digest,
+  supply digest or evidence id. Keys are the existing `keygen` JSON key files
+  (`keyId` is the key file's `key_id`).
+  - Library: `sign_supply_attestation(attestation, private_key_path)` (returns a
+    signed copy; does not mutate the input; fills a missing `attestationDigest`
+    and rejects a mismatching one), `verify_supply_attestation(attestation,
+    public_key_path)` returning `AttestationVerificationResult` (`valid`,
+    `signed`, `reason`, `digest`, `key_id`), plus `attestation_signing_message`
+    and `load_attestation`.
+  - CLI: `agent-supply attest <path> [--issued-at ISO] [--signing-key FILE]
+    [--json] [--out FILE]`; new `agent-supply verify-attestation
+    <attestation.json> --public-key FILE [--json]` exits `0` valid, `1`
+    invalid/unsigned (reports clearly when unsigned), `2` malformed file/key.
+    Unsigned `attest` still works.
+  - Tests: new `tests/test_attestation_signing.py` pins vector B (fixed
+    **test-only** seed shared with the omni-receipt WebCrypto tests) and covers
+    digest-unchanged-by-signing, no input mutation, determinism, tamper cases
+    (body, digest, signature value, keyId, alg, malformed structure), wrong key,
+    unsigned attestations, key-file errors, non-ASCII/gbk stdout and the CLI
+    sign → verify round trip.
+- README "Related projects" now links
+  [omni-evidence-demo](https://github.com/jiangyilun666/omni-evidence-demo) (the
+  end-to-end demo; separate project, no runtime dependency).
+- Version 5.1.0.
+
+### Changed
+
+- `attestation_digest` now excludes `signature` as well as `attestationDigest`;
+  existing unsigned attestations keep identical digests.
+- README, `KNOWN_ISSUES.md` and `SECURITY.md` state the honest limits: Ed25519
+  is the repository's reference implementation (not constant-time/production);
+  key custody and pinning are the verifier's job; a signature proves key
+  possession and integrity of the signed body since signing, not audit honesty
+  or skill safety; there is no timestamp/transparency layer.
+- Test suite: 544 tests, 97.77% line coverage on Python 3.11.2.
+
 ## [5.0.0] - 2026-12-17
 
 ### Added

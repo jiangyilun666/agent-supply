@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Security fixes are applied to the current `5.x` line and released as patch/minor
+Security fixes are applied to the current `5.x` line (currently 5.1.x) and released as patch/minor
 versions. There is no long-term-support branch.
 
 ## Reporting a vulnerability
@@ -32,9 +32,12 @@ descriptors. It:
   snapshot (OSV-format or compact) and records the feed's source, `retrieved_at`
   and SHA-256 digest; it never fetches advisories;
 - produces CycloneDX-style SBOMs for requirements files;
-- builds an **unsigned** Supply Attestation (`attestationVersion 1`) whose
-  canonical-JSON digest is meant to be committed to by a signed guard event or
-  receipt chain;
+- builds a Supply Attestation (`attestationVersion 1`) that can optionally be
+  **Ed25519-signed** over `"agent-supply-v1:attestation:" + attestationDigest`
+  with the repository's reference implementation and existing `keygen` key
+  files; the digest (and supply digest / evidence id) is unchanged by signing;
+  verification (`verify-attestation`) checks the digest and signature against a
+  pinned public key file and reports unsigned attestations as invalid;
 - signs JSON payloads with a pure-Python Ed25519 reference implementation and
   writes local Receipts bound to a publisher DID.
 
@@ -66,10 +69,18 @@ descriptors. It:
   signatures, fetch updates, or query registries. Only exactly pinned `PyPI`
   requirements are matched; unpinned/parsable-version limits are reported as
   `advisory-unverifiable`. Malformed feeds are rejected with exit `2`.
-- **Supply Attestations are unsigned.** The digest is an integrity commitment
-  over the audit body and the hashed manifest/source files; authenticity must
-  come from the surrounding signed evidence. `skill.files` covers only
-  `manifest.json` and audited `.py` files, not the whole directory.
+- **Supply Attestation signatures are optional and reference-grade.** The
+  Ed25519 implementation is pure Python, not constant-time and not
+  production-hardened; keys are test/reference-grade. Key custody and pinning
+  are the verifier's job: `verify-attestation` trusts exactly the public key
+  file it is given and does not fetch keys, resolve DIDs, consult a trust
+  policy, check revocation, or prove freshness. A valid signature proves
+  possession of the private key and integrity of the signed digest/body since
+  signing — not that the audit result is honest or complete, that the signer ran
+  this tool, or that the skill is safe (a signer can sign any body). Unsigned
+  attestations remain possible and verify as invalid (exit `1`). There is no
+  timestamp/transparency layer. `skill.files` covers only `manifest.json` and
+  audited `.py` files, not the whole directory.
 - **Reference cryptography.** The pure-Python Ed25519 implementation is
   correct-by-vector but not constant-time and not production-hardened. Use
   cosign, Sigstore, or the `cryptography` package with an HSM/KMS for production.
