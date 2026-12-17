@@ -11,7 +11,14 @@ from typing import Any
 
 from .advisories import load_advisory_feed
 from .ast_audit import PermissionMismatchError, SkillAuditError, audit_skill_dir
-from .attestation import AttestationError, build_supply_attestation, write_attestation
+from .attestation import (
+    AttestationError,
+    build_supply_attestation,
+    load_attestation,
+    sign_supply_attestation,
+    verify_supply_attestation,
+    write_attestation,
+)
 from .dataflow import DataflowError, DataflowResult, analyze_dataflow, build_call_graph
 from .dependencies import DependencyAuditor, build_cyclonedx_sbom, load_requirements
 from .keys import KeyFileError, write_keypair
@@ -182,7 +189,31 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="FILE",
         help="write the attestation JSON to this path",
     )
+    attest.add_argument(
+        "--signing-key",
+        default=None,
+        metavar="FILE",
+        help=(
+            "sign the attestation with this agent-supply Ed25519 private key file "
+            "(reference-grade crypto; signature is added without changing the digest)"
+        ),
+    )
     _add_json(attest)
+
+    verify_attestation = subparsers.add_parser(
+        "verify-attestation",
+        help="verify a Supply Attestation's digest and Ed25519 signature",
+        description=(
+            "Check that an attestation's digest matches its body and that its Ed25519 "
+            "signature verifies under the pinned public key file. Unsigned or invalid "
+            "attestations exit 1; malformed files/keys exit 2."
+        ),
+    )
+    verify_attestation.add_argument("attestation", help="attestation JSON file")
+    verify_attestation.add_argument(
+        "--public-key", required=True, help="pinned agent-supply Ed25519 public key file"
+    )
+    _add_json(verify_attestation)
 
     audit_deps.add_argument("requirements", help="requirements.txt")
     audit_deps.add_argument(
@@ -463,6 +494,17 @@ def _format_attestation(attestation: dict[str, Any], path: str) -> str:
     summary = attestation["summary"]
     verdict = str(attestation["verdict"]).upper()
     files = ", ".join(entry["path"] for entry in skill["files"])
+    signature = attestation.get("signature")
+    if isinstance(signature, dict):
+        signature_line = (
+            f"  Signature: {signature.get('alg')} {signature.get('keyId')} "
+            "(reference-grade; pin the public key when verifying)"
+        )
+    else:
+        signature_line = (
+            "  Signature: none (unsigned; the digest is what guard events/receipt chains "
+            "commit to; pass --signing-key to sign)"
+        )
     lines = [
         f"Attestation: {path}",
         f"  Skill: {skill['name']}@{skill['version']}",
@@ -474,13 +516,15 @@ def _format_attestation(attestation: dict[str, Any], path: str) -> str:
         ),
         f"  Verdict: {verdict}",
         f"  Digest: {attestation['attestationDigest']}",
-        "  Signature: none (unsigned; the digest is what guard events/receipt chains commit to)",
+        signature_line,
     ]
     return "\n".join(lines)
 
 
 def _cmd_attest(args: argparse.Namespace) -> int:
     attestation = build_supply_attestation(args.path, issued_at=args.issued_at)
+    if args.signing_key:
+        attestation = sign_supply_attestation(attestation, args.signing_key)
     if args.out:
         write_attestation(attestation, args.out)
     if args.json_output:
@@ -490,6 +534,28 @@ def _cmd_attest(args: argparse.Namespace) -> int:
         if args.out:
             print(f"Written: {args.out}")
     return EXIT_OK if attestation["verdict"] == "pass" else EXIT_FINDINGS
+
+
+def _cmd_verify_attestation(args: argparse.Namespace) -> int:
+    attestation = load_attestation(args.attestation)
+    result = verify_supply_attestation(attestation, args.public_key)
+    exit_code = EXIT_OK if result.valid else EXIT_FINDINGS
+    if args.json_output:
+        _print_json(
+            {
+                "command": "verify-attestation",
+                "ok": result.valid,
+                "attestation": args.attestation,
+                "public_key": args.public_key,
+                **result.to_dict(),
+                "exit_code": exit_code,
+            }
+        )
+    elif result.valid:
+        print(f"OK: attestation digest and Ed25519 signature verified ({result.key_id})")
+    else:
+        print(f"FAILED: {result.reason}")
+    return exit_code
 
 
 def _format_advisory_provenance(feed: Any) -> str:
@@ -558,6 +624,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_callgraph(args)
         if command == "attest":
             return _cmd_attest(args)
+        if command == "verify-attestation":
+            return _cmd_verify_attestation(args)
         if command == "sbom":
             return _cmd_sbom(args)
         if command == "audit-deps":

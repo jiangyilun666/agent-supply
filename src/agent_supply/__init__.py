@@ -14,8 +14,13 @@ from .advisories import (
 from .ast_audit import PermissionMismatchError, SkillAuditError, audit_skill_dir
 from .attestation import (
     AttestationError,
+    AttestationVerificationResult,
     attestation_digest,
+    attestation_signing_message,
     build_supply_attestation,
+    load_attestation,
+    sign_supply_attestation,
+    verify_supply_attestation,
 )
 from .audit import audit_manifest, audit_network_permissions, audit_permission_paths
 from .dataflow import (
@@ -138,6 +143,7 @@ __all__ = [
     "AdvisoryFeedError",
     "AdvisoryRange",
     "AttestationError",
+    "AttestationVerificationResult",
     "AuditFinding",
     "AuditReport",
     "CallGraph",
@@ -185,6 +191,7 @@ __all__ = [
     "advisory_findings",
     "analyze_dataflow",
     "attestation_digest",
+    "attestation_signing_message",
     "audit_manifest",
     "audit_mcp",
     "audit_network_permissions",
@@ -208,6 +215,7 @@ __all__ = [
     "generate_seed",
     "levenshtein_distance",
     "load_advisory_feed",
+    "load_attestation",
     "load_manifest",
     "load_payload",
     "load_private_key",
@@ -228,6 +236,7 @@ __all__ = [
     "sbom_for_file",
     "serialize_envelope",
     "sign_payload",
+    "sign_supply_attestation",
     "validate_publisher_did",
     "verify_envelope",
     "verify_payload",
@@ -235,6 +244,7 @@ __all__ = [
     "verify_receipt_local",
     "verify_signature_file",
     "verify_sigstore",
+    "verify_supply_attestation",
     "write_keypair",
     "write_receipt",
     "write_signature",

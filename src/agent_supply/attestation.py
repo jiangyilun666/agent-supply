@@ -1,4 +1,4 @@
-"""Unsigned Supply Attestation (``attestationVersion`` 1) for skill audits.
+"""Supply Attestation (``attestationVersion`` 1), optionally Ed25519-signed.
 
 The attestation is a deterministic JSON document::
 
@@ -10,21 +10,32 @@ The attestation is a deterministic JSON document::
       "verdict": "pass" | "fail",
       "summary": {"errors": 0, "warnings": 0, "info": 0},
       "findings": [{"severity": "...", "code": "...", "message": "...", "field": "..."}],
-      "attestationDigest": "<64 hex>"
+      "attestationDigest": "<64 hex>",
+      "signature": {"alg": "Ed25519", "keyId": "<key_id>", "value": "<base64url>"}
     }
 
-``attestationDigest`` is ``sha256_hex(canonical_json(body))`` where ``body`` is
-every field except ``attestationDigest`` and ``canonical_json`` is
+``signature`` is optional.  ``attestationDigest`` is
+``sha256_hex(canonical_json(body))`` where ``body`` is every field except
+``attestationDigest`` **and** ``signature``; signing therefore never changes the
+digest / supply digest / evidence id.  ``canonical_json`` is
 ``json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))``.
+
+When signed, the Ed25519 signature covers the UTF-8 bytes of
+``"agent-supply-v1:attestation:" + attestationDigest`` and ``value`` is the
+unpadded base64url encoding of the 64-byte signature.  Keys use the existing
+agent-supply JSON key files (``keygen``).  Ed25519 here is the repository's
+reference implementation: **not constant-time, not production-grade crypto**;
+use cosign/HSM-backed keys for real deployments.
 
 The builder NFC-normalizes strings and replaces control characters (``< 0x20``)
 with a space before hashing; the digest itself is computed over the stored body
 without further normalization, so any tampering (including sneaking control
 characters back in) changes the digest.
 
-**The attestation is unsigned.**  Its digest is what an external guard event or
-receipt chain commits to; authenticity has to come from that surrounding signed
-evidence, not from this document.
+A signature proves possession of the private key whose public half the verifier
+pinned, and that the signed digest matches this body.  It does **not** prove
+that the audit result is honest or complete, and an unsigned attestation is
+still accepted by the builder (verification reports it as unsigned/invalid).
 """
 
 from __future__ import annotations
@@ -32,19 +43,37 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from .ast_audit import PermissionMismatchError, _iter_source_files, audit_skill_dir
+from .ed25519 import SIGNATURE_SIZE
+from .ed25519 import sign as _ed25519_sign
+from .ed25519 import verify as _ed25519_verify
+from .keys import load_private_key, load_public_key
 from .models import AuditFinding, AuditReport, PayloadError
 from .parse import load_manifest
-from .util import atomic_write_text, canonical_json, sha256_hex
+from .util import (
+    DuplicateKeyError,
+    EncodingError,
+    atomic_write_text,
+    b64url_decode,
+    b64url_encode,
+    canonical_json,
+    loads_strict,
+    sha256_hex,
+)
 
 ATTESTATION_VERSION = 1
 ATTESTATION_KIND = "agent-supply.skill-audit"
+ATTESTATION_SIGNATURE_ALG = "Ed25519"
+ATTESTATION_SIGNING_PREFIX = "agent-supply-v1:attestation:"
 
 _ISO_RE = re.compile(r"(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|z|[+-]\d{2}:\d{2})?")
+_DIGEST_RE = re.compile(r"[0-9a-f]{64}")
+_SIGNATURE_FIELDS = frozenset({"alg", "keyId", "value"})
 
 
 class AttestationError(PayloadError):
@@ -107,16 +136,206 @@ def format_issued_at(issued_at: str | datetime | None) -> str:
 
 
 def attestation_digest(attestation: dict[str, Any]) -> str:
-    """SHA-256 hex of the canonical JSON body (all fields except ``attestationDigest``)."""
+    """SHA-256 hex of the canonical JSON body.
+
+    The body is every field except ``attestationDigest`` and ``signature``.
+    """
 
     if not isinstance(attestation, dict):
         raise AttestationError("attestation must be a JSON object")
-    body = {key: value for key, value in attestation.items() if key != "attestationDigest"}
+    body = {
+        key: value
+        for key, value in attestation.items()
+        if key not in {"attestationDigest", "signature"}
+    }
     try:
         canonical = canonical_json(body)
     except (TypeError, ValueError) as exc:
         raise AttestationError(f"attestation is not JSON-serializable: {exc}") from exc
     return sha256_hex(canonical.encode("utf-8"))
+
+
+def _signing_message_for_digest(digest: str) -> bytes:
+    return (ATTESTATION_SIGNING_PREFIX + digest).encode("utf-8")
+
+
+def attestation_signing_message(attestation: dict[str, Any]) -> bytes:
+    """Return the domain-separated UTF-8 bytes signed for ``attestation``."""
+
+    return _signing_message_for_digest(attestation_digest(attestation))
+
+
+def load_attestation(path: str | Path) -> dict[str, Any]:
+    """Load an attestation JSON file (strict JSON: duplicate keys are rejected)."""
+
+    attestation_path = Path(path)
+    try:
+        raw = attestation_path.read_bytes()
+    except OSError as exc:
+        raise AttestationError(f"cannot read attestation {attestation_path}: {exc}") from exc
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise AttestationError(f"attestation is not valid UTF-8: {attestation_path}") from exc
+    try:
+        data = loads_strict(text)
+    except DuplicateKeyError as exc:
+        raise AttestationError(f"{attestation_path}: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise AttestationError(
+            f"{attestation_path}: invalid JSON at line {exc.lineno}, column {exc.colno}: {exc.msg}"
+        ) from exc
+    if not isinstance(data, dict):
+        raise AttestationError(f"{attestation_path}: attestation root must be a JSON object")
+    return data
+
+
+def sign_supply_attestation(
+    attestation: dict[str, Any], private_key_path: str | Path
+) -> dict[str, Any]:
+    """Return a signed copy of ``attestation``; the input mapping is not mutated.
+
+    The signature is an Ed25519 signature over
+    ``"agent-supply-v1:attestation:" + attestationDigest`` stored as a top-level
+    ``signature`` member ``{alg, keyId, value}``.  The digest is computed over
+    the body excluding both ``attestationDigest`` and ``signature``, so signing
+    does not change it.  If the input carries an ``attestationDigest`` it must
+    match the body; a missing one is filled in on the returned copy.
+    """
+
+    if not isinstance(attestation, dict):
+        raise AttestationError("attestation must be a JSON object")
+    digest = attestation_digest(attestation)
+    if "attestationDigest" in attestation and attestation["attestationDigest"] != digest:
+        raise AttestationError("attestationDigest does not match the attestation body")
+    key = load_private_key(private_key_path)
+    signature = _ed25519_sign(key.seed, _signing_message_for_digest(digest))
+    signed: dict[str, Any] = dict(attestation)
+    signed["attestationDigest"] = digest
+    signed["signature"] = {
+        "alg": ATTESTATION_SIGNATURE_ALG,
+        "keyId": key.key_id,
+        "value": b64url_encode(signature),
+    }
+    return signed
+
+
+@dataclass(frozen=True)
+class AttestationVerificationResult:
+    """Outcome of checking an attestation digest and Ed25519 signature.
+
+    ``signed`` is True when the attestation carries a well-formed Ed25519
+    signature member; ``valid`` is True only when the digest matches the body
+    and that signature verifies under the supplied public key.
+    """
+
+    valid: bool
+    signed: bool
+    reason: str
+    digest: str
+    key_id: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "valid": self.valid,
+            "signed": self.signed,
+            "reason": self.reason,
+            "digest": self.digest,
+            "key_id": self.key_id,
+        }
+
+
+def verify_supply_attestation(
+    attestation: dict[str, Any], public_key_path: str | Path
+) -> AttestationVerificationResult:
+    """Verify an attestation's digest and optional Ed25519 signature.
+
+    Returns a result with ``valid=False`` for a tampered digest, a bad or
+    wrong-key signature, or an unsigned attestation (``signed=False`` with a
+    reason that says so).  Malformed key files raise :class:`KeyFileError`;
+    non-object attestations raise :class:`AttestationError`.
+    """
+
+    if not isinstance(attestation, dict):
+        raise AttestationError("attestation must be a JSON object")
+    digest = attestation_digest(attestation)
+    stored = attestation.get("attestationDigest")
+    digest_ok = isinstance(stored, str) and _DIGEST_RE.fullmatch(stored) is not None
+    digest_ok = digest_ok and stored == digest
+    key = load_public_key(public_key_path)
+
+    def make_result(
+        valid: bool, signed: bool, reason: str, key_id: str | None = None
+    ) -> AttestationVerificationResult:
+        return AttestationVerificationResult(
+            valid=valid, signed=signed, reason=reason, digest=digest, key_id=key_id
+        )
+
+    signature = attestation.get("signature")
+    if signature is None:
+        if digest_ok:
+            return make_result(
+                False,
+                False,
+                "attestation is unsigned (no signature member); its digest is "
+                "self-consistent but unauthenticated",
+            )
+        return make_result(
+            False,
+            False,
+            "attestation is unsigned (no signature member) and its attestationDigest "
+            "does not match the body",
+        )
+    if not isinstance(signature, dict):
+        return make_result(False, False, "invalid signature member: expected an object")
+    key_id_value = signature.get("keyId")
+    claimed_key_id = key_id_value if isinstance(key_id_value, str) else None
+    structure_problems: list[str] = []
+    if set(signature) != _SIGNATURE_FIELDS:
+        structure_problems.append("signature member must contain exactly alg, keyId and value")
+    if signature.get("alg") != ATTESTATION_SIGNATURE_ALG:
+        structure_problems.append(
+            f"unsupported signature algorithm: {signature.get('alg')!r} "
+            f"(expected {ATTESTATION_SIGNATURE_ALG!r})"
+        )
+    if claimed_key_id is None or not claimed_key_id:
+        structure_problems.append("signature keyId must be a non-empty string")
+    value = signature.get("value")
+    signature_bytes: bytes | None = None
+    if not isinstance(value, str) or not value:
+        structure_problems.append("signature value must be a non-empty base64url string")
+    else:
+        try:
+            signature_bytes = b64url_decode(value)
+        except EncodingError:
+            structure_problems.append("signature value is not valid unpadded base64url")
+        else:
+            if len(signature_bytes) != SIGNATURE_SIZE:
+                structure_problems.append(f"signature value must decode to {SIGNATURE_SIZE} bytes")
+    if structure_problems:
+        if not digest_ok:
+            structure_problems.append("attestationDigest does not match the attestation body")
+        return make_result(False, False, "; ".join(structure_problems), claimed_key_id)
+
+    signature_problems: list[str] = []
+    if claimed_key_id != key.key_id:
+        signature_problems.append(
+            f"signature keyId {claimed_key_id!r} does not match the supplied public key "
+            f"({key.key_id!r})"
+        )
+    if not digest_ok:
+        signature_problems.append("attestationDigest does not match the attestation body")
+    if isinstance(stored, str) and _DIGEST_RE.fullmatch(stored) and not signature_problems:
+        message = _signing_message_for_digest(stored)
+        if signature_bytes is None or not _ed25519_verify(key.public_key, message, signature_bytes):
+            signature_problems.append("Ed25519 signature verification failed")
+    valid = not signature_problems
+    reason = (
+        "attestation digest and Ed25519 signature verified"
+        if valid
+        else "; ".join(signature_problems)
+    )
+    return make_result(valid, True, reason, claimed_key_id)
 
 
 def _audited_files(root: Path) -> list[dict[str, str]]:
@@ -199,11 +418,18 @@ def write_attestation(attestation: dict[str, Any], path: str | Path) -> Path:
 
 __all__ = [
     "ATTESTATION_KIND",
+    "ATTESTATION_SIGNATURE_ALG",
+    "ATTESTATION_SIGNING_PREFIX",
     "ATTESTATION_VERSION",
     "AttestationError",
+    "AttestationVerificationResult",
     "attestation_digest",
+    "attestation_signing_message",
     "build_supply_attestation",
     "format_issued_at",
+    "load_attestation",
     "normalize_attestation_text",
+    "sign_supply_attestation",
+    "verify_supply_attestation",
     "write_attestation",
 ]
