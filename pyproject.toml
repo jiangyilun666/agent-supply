@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-supply"
-version = "4.2.0"
-description = "MCP/Skill AST policy engine, typosquatting detection, sandbox policy hints, and Ed25519 reference signing"
+version = "5.0.0"
+description = "MCP/Skill AST policy engine, static taint/dataflow analysis, typosquatting detection, offline advisory matching, supply attestations, and Ed25519 reference signing"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -19,6 +19,10 @@ keywords = [
   "sbom",
   "sigstore",
   "did",
+  "taint-analysis",
+  "dataflow",
+  "advisories",
+  "attestation",
 ]
 dependencies = []
 classifiers = [

@@ -1,4 +1,4 @@
-"""Command-line interface for agent-supply V4."""
+"""Command-line interface for agent-supply V5."""
 
 from __future__ import annotations
 

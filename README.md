@@ -1,6 +1,6 @@
-# agent-supply V4.2.0
+# agent-supply V5.0.0
 
-**MCP/Skill supply-chain AST policy engine, typosquatting detector, and sandbox policy hint generator.**
+**MCP/Skill supply-chain AST policy engine with static taint/dataflow analysis, typosquatting detection, offline advisory matching, unsigned supply attestations, and sandbox policy hints.**
 
 > **WARNING — reference cryptography only.** The Ed25519 implementation in this
 > repository is for tests, offline verification, and protocol reference. For
@@ -13,19 +13,36 @@
 
 ## Non-goals
 
-- **Does not execute skill code.** The AST audit parses source; it never imports
-  or runs the skill.
+- **Does not execute skill code.** The AST audit and the dataflow analysis parse
+  source with `ast`; they never import or run the skill.
 - **Does not replace a runtime sandbox.** It produces findings and a
   `sandbox_policy_hint`; enforcement must happen in `agent-sandbox` or the host.
-- **Not a real-time vulnerability or package database.** The baseline is a
-  curated snapshot, not a live PyPI/MCP advisory feed.
+- **Not a real-time vulnerability or package database.** The package baseline is
+  a curated snapshot, and advisory matching reads a **user-supplied offline
+  snapshot**; the project never fetches a live PyPI/MCP advisory feed.
+- **Not a proof of safety — and not a sandbox.** The dataflow analysis is static
+  and bounded. It raises the cost of the obvious dynamic-code/shell/network
+  bypasses; it does not prove absence of flows, and native extensions,
+  generated/encoded payloads, and reflection that cannot be resolved statically
+  still escape (see section 8).
+- **Attestations are unsigned.** The Supply Attestation is a deterministic
+  audit record whose digest is meant to be committed to by a signed guard event
+  or receipt chain; the document itself carries no signature.
 
 ## Limitations
 
-- **Static AST is incomplete.** Dynamic imports, `importlib`, `eval`/`exec`,
-  generated code, reflection, native extensions, and obfuscated shell payloads
-  are not fully analyzable. Unknown `open` modes are treated conservatively as
-  read+write, but this is still static analysis.
+- **Static AST and dataflow are incomplete.** Capability detection sees literal
+  imports/calls; the dataflow pass adds bounded interprocedural taint tracking
+  and detects resolved `__import__`/`importlib.import_module`/`getattr` sinking
+  into eval/exec/shell/network/file writes/unsafe deserialization, plus
+  `dynamic-code-execution` warnings for runtime-constructed sink targets
+  (for example `__import__("sub"+"process")` or `getattr(os, "sys"+"tem")`).
+  What still escapes is listed honestly in section 8: native extensions,
+  encoded/decoded or otherwise transformed payloads, reflection beyond
+  statically resolvable `getattr`, instance attributes and closure free
+  variables, data through external libraries, and flows beyond the analysis
+  bounds (file count/size, taint-set/chain/sink caps, fixpoint passes). Unknown
+  `open` modes are treated conservatively as read+write.
 - **The package baseline drifts.** `popular_packages.py` currently contains 568
   curated AI/MCP/PyPI names. A package absent from it produces an
   `unknown-package-baseline` warning unless `--ignore-unknown` is passed; the
@@ -61,6 +78,29 @@ shipping as `reqeusts`. V4 moves the enforcement boundary:
  JSON payload ──────▶ Ed25519 signature + publisher DID ──▶ trust policy
                     └▶ local Receipt (Rekor integration external)
 ```
+
+## V5.0 additions
+
+- **Static taint/dataflow analysis** (`dataflow.py`, `agent-supply dataflow <dir>`):
+  resolves imports and aliases, builds per-function summaries and a local
+  cross-file call graph, and reports untrusted data reaching dynamic code,
+  shell, outbound network, file writes/deletes or unsafe deserialization. It
+  also warns about dynamically constructed sink targets even when untainted
+  (`__import__`, `importlib.import_module`, `getattr`). Taint errors now fail
+  `audit` on a skill directory.
+- **Cross-file call graph** (`agent-supply callgraph <dir>`): deterministic
+  function/method/module nodes and resolved local call edges.
+- **Offline advisory feed** (`advisories.py`, `audit-deps --advisories FILE`):
+  validates a user-supplied OSV-format or compact JSON snapshot, matches pinned
+  requirement versions against introduced/fixed/last_affected/limit events, and
+  emits `advisory:<id>` errors with feed provenance (source, retrieved_at,
+  SHA-256 digest). No network access; not live threat intelligence.
+- **Unsigned Supply Attestation v1** (`attestation.py`, `agent-supply attest <path>`):
+  deterministic canonical-JSON audit record with file digests, findings,
+  verdict and `attestationDigest`; the digest is what guard events and receipt
+  chains commit to.
+- Version 5.0.0; new finding codes and limits documented below and in
+  `KNOWN_ISSUES.md`.
 
 ## V4.2 additions
 
@@ -139,6 +179,20 @@ agent-supply sbom examples/requirements/insecure-requirements.txt --output sbom.
 
 # 7. MCP descriptor policy audit.
 agent-supply audit examples/dangerous-mcp/server.json
+
+# 8. Static taint/dataflow analysis and local call graph.
+agent-supply dataflow examples/safe-skill
+agent-supply dataflow examples/safe-skill --call-graph --json
+agent-supply callgraph examples/safe-skill --json
+
+# 9. Offline advisory matching (user-supplied snapshot; no network).
+agent-supply audit-deps examples/requirements/insecure-requirements.txt \
+  --advisories advisories.snapshot.json
+
+# 10. Unsigned Supply Attestation (deterministic for a fixed --issued-at).
+agent-supply attest examples/safe-skill \
+  --issued-at 2026-12-17T00:00:00Z --out attestation.json
+agent-supply attest examples/safe-skill --issued-at 2026-12-17T00:00:00Z --json
 ```
 
 Run the full demo suite:
@@ -155,18 +209,24 @@ agent-supply sign <payload.json> --private-key KEY [--sig PATH] [--receipt PATH]
 agent-supply verify <payload.json> --sig SIG --public-key KEY --trust-policy POLICY [--type TYPE] [--json]
 agent-supply verify-receipt --receipt RECEIPT --payload PAYLOAD --public-key KEY --trust-policy POLICY [--json]
 agent-supply audit <skill-directory|server.json> [--type TYPE] [--json]
+agent-supply dataflow <directory> [--call-graph] [--json]
+agent-supply callgraph <directory> [--json]
+agent-supply attest <skill-directory> [--issued-at ISO] [--out FILE] [--json]
 agent-supply sbom <requirements.txt> [--output PATH] [--json]
-agent-supply audit-deps <requirements.txt> [--ignore-unknown | --fail-on-unknown] [--json]
+agent-supply audit-deps <requirements.txt> [--ignore-unknown | --fail-on-unknown] [--advisories FILE] [--json]
 ```
 
 | Command | `0` | `1` | `2` |
 | --- | --- | --- | --- |
-| `audit` directory | AST matches declarations | mismatch / declaration errors | unreadable / parse / schema error |
+| `audit` directory | AST matches declarations and dataflow has no errors | mismatch / declaration errors / dataflow errors | unreadable / parse / schema error |
 | `audit` MCP file | declaration audit passes | declaration errors | unreadable / parse / schema error; skill manifest files are rejected |
+| `dataflow` | no dataflow errors (warnings allowed) | taint/cross-file errors | unreadable / parse / size / count error |
+| `callgraph` | graph built | — | unreadable / parse / size / count error |
+| `attest` | verdict `pass` | verdict `fail` (attestation still written/printed) | audit error, bad `--issued-at`, write failure |
 | `sign` | signed + Receipt written | — | key, payload, write, or overwrite failure |
 | `verify` | signature, DID, policy, digest valid | tampered / wrong key / denied DID | malformed signature/key/payload/policy |
 | `verify-receipt` | Receipt binding + signature + DID valid | receipt tampered / denied DID | malformed receipt/payload/key/policy |
-| `audit-deps` | no errors (warnings allowed) | typosquatting/confusion/pinning errors | parse error |
+| `audit-deps` | no errors (warnings allowed) | typosquatting/confusion/pinning/advisory errors | parse error, or malformed/unreadable advisory feed |
 | `sbom` | SBOM emitted | — | parse error |
 | `keygen` | keys written | — | existing file/permission failure |
 
@@ -240,9 +300,13 @@ point for `agent-sandbox`:
 not declare. A downstream sandbox should deny those and enforce the declared
 read/write paths. This is a hint, not a universal policy format.
 
-AST auditing is a static heuristic. It cannot see `__import__`, dynamically
-generated code, native extensions, or shell execution hidden in a subprocess
-payload. Unknown `open` modes are treated conservatively as read+write.
+The capability pass alone is a static heuristic: it does not follow dataflow
+and by itself does not see `__import__`, `importlib`, or dynamically generated
+code. The dataflow pass (section 8) adds bounded taint tracking that reports
+`__import__`/`importlib`/`getattr`-resolved sinks reached by untrusted input and
+warns about runtime-constructed sink targets. Native extensions, encoded
+payloads, and reflection that cannot be resolved statically still escape both
+passes. Unknown `open` modes are treated conservatively as read+write.
 
 ## 2. Typosquatting detection: `typosquat.py`
 
@@ -390,17 +454,220 @@ one schema, one parser, one canonical interpretation.
 JSON with PURLs, hashes, source/marker properties, and a direct-dependency
 graph. It parses direct requirements only and does not contact PyPI.
 
+## 8. Dataflow / taint analysis: `dataflow.py`
+
+`agent-supply dataflow <dir>` (library: `analyze_dataflow(path)`) parses every
+`.py` file below the directory with `ast` — it never imports or executes skill
+code — and tracks taint from sources to sinks. `build_call_graph(path)` /
+`agent-supply callgraph <dir>` exposes the resolved local call graph.
+
+Scope and bounds:
+
+- same file discovery/skip rules and bounds as `audit_skill_dir`: at most 500
+  files and 2 MiB per file; unreadable, non-UTF-8 or syntactically invalid
+  sources raise `DataflowError` (wrapped as `SkillAuditError` inside `audit`);
+- every function parameter is treated as a potential external entry point
+  (including private helpers); for methods the `self`/`cls` handle is not
+  counted as a parameter;
+- taint sets are capped at 24 flows, call chains at 8 frames, sink hits at 128
+  per function and reported findings at 200; summaries are iterated for at most
+  8 fixpoint passes. All caps are deterministic;
+- the call graph covers local modules and relative imports (`import x`,
+  `from .x import y`, packages with `__init__.py`, class methods and nested
+  functions); calls into third-party packages are not resolved.
+
+Sources:
+
+- function parameters (see above)
+- `input()`
+- `sys.stdin` (attribute, `.read()`, `.readline()`, iteration)
+- `os.environ` / `os.environ.get(...)` / `os.getenv(...)`
+- network client results: `requests.*`, `httpx.*`, `aiohttp` client sessions,
+  `urllib.request.urlopen` / `urlretrieve`
+- `open(...).read()`, `Path.read_text()`, `Path.read_bytes()`, file-handle
+  iteration
+- `json.load(...)` / `json.loads(...)`
+
+Sinks (the finding code depends on the kind):
+
+| Kind | Examples | Finding code | Severity |
+| --- | --- | --- | --- |
+| dynamic code | `eval`, `exec`, `compile`, `__import__`, `importlib.import_module`, getattr-resolved builtins | `taint-flow-to-dynamic-code` | error |
+| unsafe deserialization | `pickle.load(s)`, `marshal.load(s)`, `yaml.load`/`load_all`/`unsafe_load`/`full_load` (safe loaders are skipped) | `taint-flow-to-dynamic-code` (message says "unsafe deserialization sink") | error |
+| shell | `os.system`, `os.popen`, `os.exec*`, `os.spawn*`, `os.startfile`, `subprocess.*` command arguments, `asyncio.create_subprocess_*`, `pty.spawn` | `taint-flow-to-shell` | error |
+| outbound network | `requests.*` / `httpx.*` and requests/httpx/aiohttp session send methods, `urllib.request.urlopen`/`urlretrieve`, `socket.send*`, `smtplib` send methods | `taint-flow-to-network` | error |
+| file write/delete | `open(path, mode)` with a write-capable or non-constant mode, `Path.write_text`/`write_bytes`/`touch`/`unlink`/`mkdir`/`rmdir`/`rename`/`replace`, `os.remove`/`unlink`/`rmdir`/`makedirs`/`rename`/`replace`/`chmod`/`chown`/`utime`/`truncate`, `shutil.*` destination paths | `taint-flow-to-file-write` | warning |
+
+Additional finding codes:
+
+- `cross-file-taint-flow` (error) is emitted **in addition to** the kind-specific
+  finding whenever the source, call chain and sink span more than one file. Its
+  message contains the call chain, for example
+  `main.py:handler -> helpers.py:run`.
+- `dynamic-code-execution` (warning) is emitted for runtime-constructed sink
+  targets even when no taint is involved: `__import__(...)` and
+  `importlib.import_module(...)` with literal, constant-folded or non-constant
+  names, and `getattr(...)` that resolves to a sink or uses a non-constant
+  attribute on a sensitive module (`builtins`, `os`, `subprocess`, `importlib`,
+  `shutil`, `pickle`, `marshal`, `yaml`, `requests`, `httpx`, `aiohttp`,
+  `urllib`, `socket`, `smtplib`). This covers the hardcoded-blacklist bypasses
+  `__import__("sub"+"process")` and `getattr(os, "sys"+"tem")`: the former is a
+  warning naming the resolved module, the latter a warning naming `os.system`,
+  and tainted arguments also produce the matching taint error. Constant folding
+  covers string `+`/`%` and f-strings of constants only.
+
+Propagation: assignments (chained, annotated, augmented), element-wise and
+conservative unpacking, f-strings/`str.format`/`%`/`+`, calls (taint propagates
+through unknown/external calls and returned values), containers, attribute and
+subscript access, `for`/`while` loops, comprehensions, `with ... as`,
+`if`/`try`/`match` branch merging, `yield`/`await`, and interprocedural
+parameter/return flows through per-function summaries across local modules.
+
+What still escapes (honest limits):
+
+- native extensions and code that is not present as Python source;
+- encoded or obfuscated payloads: taint follows values, not semantics. A
+  tainted blob passed through a decoding/transform call stays tainted (calls
+  propagate taint), but the analyzer never decodes data or interprets generated
+  code and does not follow data that re-enters through external state;
+- reflection beyond statically resolvable `getattr`: dynamic attribute chains,
+  `vars()`/`globals()`/`__dict__` lookups, `operator.attrgetter`, `functools`
+  partials, and `getattr` on objects whose type is not tracked;
+- flows through instance attributes (`self.x = ...` in one method, read in
+  another), closure free variables that read enclosing locals, class/module
+  mutable state reached through aliases, and aliasing through external
+  libraries;
+- data flowing through third-party libraries whose semantics are not modelled;
+- anything beyond the caps listed above, and all the usual static-analysis
+  soundness gaps. The analysis is deliberately conservative in some places
+  (every parameter is a source) and under-approximate in others. Use it to
+  catch common flows; it is not a guarantee.
+
+`audit_skill_dir` appends these findings to its report (sorted with the other
+findings). Taint errors make `agent-supply audit <dir>` exit `1` even when the
+manifest/code capabilities match, while `dynamic-code-execution` and
+`taint-flow-to-file-write` alone stay warnings. `examples/safe-skill` produces
+no dataflow findings.
+
+## 9. Offline advisory matching: `advisories.py`
+
+`audit-deps <requirements.txt> --advisories FILE` matches **exactly pinned**
+requirements against a local JSON snapshot the user supplies. No network request
+is made and no advisory data is bundled. The snapshot is not live threat
+intelligence: its freshness, coverage and correctness are the responsibility of
+whoever produced it.
+
+Accepted feed shapes:
+
+- a JSON array of advisory entries, a single advisory entry, or an object with
+  an `advisories` array plus optional `source` / `retrieved_at` metadata;
+- entries are either OSV-style (`id`, `summary`/`details`, `affected[]` with
+  `package`, `ranges[].events[]` of `introduced`/`fixed`/`last_affected`/`limit`,
+  optional `versions[]`, `aliases[]`) or compact
+  (`{"id": "...", "package": "requests", "introduced": "0", "fixed": "2.32.4",
+  "summary": "..."}`).
+
+Matching rules:
+
+- only `PyPI` ecosystem entries are matched (package names are PEP 503
+  normalized); other ecosystems and non-`ECOSYSTEM` ranges are accepted but not
+  matched;
+- affectedness is evaluated per range from the event sequence; `introduced: "0"`
+  means "from the beginning"; `fixed`/`limit` are exclusive upper bounds and
+  `last_affected` is inclusive;
+- versions are compared with a documented PEP 440 subset: epoch, release
+  segments, `a`/`b`/`rc` pre-releases, post releases and dev releases; local
+  segments are ignored and at most 16 release segments are compared. A
+  requirement whose version does not parse is reported as
+  `advisory-unverifiable` rather than guessed;
+- unpinned or direct-URL dependencies whose package appears in the snapshot
+  produce a warning (`advisory-unverifiable`) because affectedness cannot be
+  determined;
+- a matching advisory produces an **error** finding with code `advisory:<id>`
+  (message includes the summary and the first fixed version after the pinned
+  version when one exists). Findings are attached to the requirements report and
+  exit `1`.
+
+Provenance: the feed's `source` (the feed-declared source, or the file path),
+`retrieved_at` (feed metadata, may be null) and `digest` (`sha256:<hex>` of the
+raw file bytes) are recorded in `--json` output under `advisory_feed` and
+printed in text mode, together with `offline_snapshot: true` and the advisory
+count. A malformed or unreadable feed is an input error (exit `2`), never a
+silent skip. Feed size (8 MiB) and entry count (5000) are bounded.
+
+## 10. Supply Attestation (unsigned): `attestation.py`
+
+`agent-supply attest <skill-directory> [--issued-at ISO] [--out FILE] [--json]`
+and `build_supply_attestation(path, issued_at=None)` emit an **unsigned**
+`attestationVersion 1` document:
+
+```json
+{
+  "attestationVersion": 1,
+  "kind": "agent-supply.skill-audit",
+  "issuedAt": "2026-12-17T00:00:00.000Z",
+  "skill": {
+    "name": "safe-config-reader",
+    "version": "1.0.0",
+    "files": [
+      {"path": "config_reader.py", "sha256": "<64 hex>"},
+      {"path": "manifest.json", "sha256": "<64 hex>"}
+    ]
+  },
+  "verdict": "pass",
+  "summary": {"errors": 0, "warnings": 0, "info": 1},
+  "findings": [{"severity": "info", "code": "ast-audit-clean", "message": "...", "field": ""}],
+  "attestationDigest": "<64 hex>"
+}
+```
+
+- `attestationDigest = sha256_hex(canonicalJson(body))` where `body` is every
+  field except `attestationDigest` and
+  `canonicalJson = json.dumps(value, ensure_ascii=False, sort_keys=True,
+  separators=(",", ":"))`. `attestation_digest(attestation)` computes it and
+  ignores any supplied `attestationDigest` field.
+- The builder NFC-normalizes strings and replaces control characters (`< 0x20`)
+  with a space before hashing; the digest is computed over the stored body
+  without further normalization, so re-inserting control characters or NFD text
+  is detected as tampering.
+- `skill.files` lists the files the audit actually read: `manifest.json` plus the
+  audited `.py` sources, sorted by relative POSIX path, with SHA-256 over the
+  raw bytes.
+- `findings` are the audit report findings in report order (including dataflow
+  and taint findings); `verdict` is `pass` iff there are no error-severity
+  findings. A capability mismatch is recorded as `fail` with the mismatch
+  findings rather than being raised; missing/malformed manifests and unparsable
+  sources still raise.
+- `issuedAt` is normalized to UTC `YYYY-MM-DDTHH:MM:SS.mmmZ`; output is
+  deterministic for a fixed `--issued-at`. `--json` prints the attestation
+  object itself (not a wrapper); `--out` writes the same JSON pretty-printed
+  with sorted keys (it still hashes to the same canonical digest).
+- The attestation is **unsigned**. Its digest is what an external signed guard
+  event or receipt chain should commit to; on its own it proves only that the
+  audit result was not altered after the digest was recorded. The cross-repo
+  canonical test vector is pinned in `tests/test_attestation.py`
+  (`attestationDigest = e74512d661c01e3e3f2974e306fe2bade6cd3ee210f7594c568402419be9df95`).
+- CLI exit code: `0` for `pass`, `1` for `fail` (the document is still produced),
+  `2` for audit/input/write errors.
+
 ## Security limitations
 
 - Pure-Python Ed25519 is **not constant-time** and is a reference/test
   implementation. Use cosign/cryptography in production.
-- AST analysis is incomplete by nature: dynamic imports, generated code,
-  native code, and obfuscated shell payloads may evade it.
+- The AST capability pass and the dataflow pass are both static and bounded.
+  Dataflow now detects resolved dynamic imports, `getattr`-resolved sinks,
+  `eval`/`exec` reached by untrusted input, and runtime-constructed sink
+  targets; native extensions, encoded payloads, and reflection beyond
+  statically resolvable `getattr` still evade them (section 8 lists the
+  escapes). Production environments must still rely on agent-sandbox runtime
+  interception.
 - Static typosquatting detection can produce false positives/negatives. The
   568-package baseline is a curated popularity snapshot, not a live feed.
-- **Static AST cannot intercept dynamically generated or reflective calls
-  (such as `importlib`); production environments must rely on agent-sandbox
-  runtime interception.**
+- Advisory matching is only as good as the user-supplied snapshot and its
+  version metadata; it does not fetch, verify signatures on, or track updates
+  of the feed.
+- Supply Attestations are unsigned. The digest is an integrity commitment to be
+  signed elsewhere (guard events / receipt chains), not proof of authorship.
 - Receipt generation is local. Without Rekor (or an equivalent external
   witness), the Receipt cannot prove global transparency or non-equivocation.
 - A trust policy is only as strong as its distribution and review process.
@@ -408,7 +675,7 @@ graph. It parses direct requirements only and does not contact PyPI.
 ## Development
 
 ```bash
-pytest                  # tests + coverage (fails below 95%)
+pytest                  # 512 tests; coverage fails below 95% (measured 97.8% on Python 3.11.2)
 ruff check .
 ruff format --check .
 mypy
@@ -439,9 +706,12 @@ agent-supply/
 ├── src/agent_supply/
 │   ├── __init__.py
 │   ├── __main__.py
+│   ├── advisories.py
 │   ├── ast_audit.py
+│   ├── attestation.py
 │   ├── audit.py
 │   ├── cli.py
+│   ├── dataflow.py
 │   ├── dependencies.py
 │   ├── ed25519.py
 │   ├── envelope.py
@@ -460,9 +730,12 @@ agent-supply/
 │   └── version.py
 └── tests/
     ├── conftest.py
+    ├── test_advisories.py
     ├── test_ast_audit.py
+    ├── test_attestation.py
     ├── test_audit.py
     ├── test_cli.py
+    ├── test_dataflow.py
     ├── test_dependencies.py
     ├── test_ed25519.py
     ├── test_envelope.py

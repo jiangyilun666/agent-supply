@@ -1,4 +1,4 @@
-"""agent-supply V4: AST policy enforcement, typosquatting, DID trust, and Receipts."""
+"""agent-supply V5: AST policy, static dataflow, advisories, attestations, DID trust, Receipts."""
 
 from __future__ import annotations
 

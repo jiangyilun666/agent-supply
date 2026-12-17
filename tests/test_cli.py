@@ -424,7 +424,7 @@ def test_argparse_help_and_main_module(monkeypatch, capsys) -> None:
     assert main(["--help"]) == EXIT_OK
     assert "audit" in capsys.readouterr().out
     assert main(["--version"]) == EXIT_OK
-    assert "4.2.0" in capsys.readouterr().out
+    assert "5.0.0" in capsys.readouterr().out
     assert main(["unknown"]) == EXIT_ERROR
 
     monkeypatch.setattr(sys, "argv", ["agent-supply", "--version"])
