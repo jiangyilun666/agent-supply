@@ -4,6 +4,15 @@ from __future__ import annotations
 
 from .ast_audit import PermissionMismatchError, SkillAuditError, audit_skill_dir
 from .audit import audit_manifest, audit_network_permissions, audit_permission_paths
+from .dataflow import (
+    CallGraph,
+    CallGraphEdge,
+    CallGraphNode,
+    DataflowError,
+    DataflowResult,
+    analyze_dataflow,
+    build_call_graph,
+)
 from .dependencies import (
     Dependency,
     DependencyAuditor,
@@ -112,6 +121,11 @@ __all__ = [
     "POPULAR_PACKAGES",
     "AuditFinding",
     "AuditReport",
+    "CallGraph",
+    "CallGraphEdge",
+    "CallGraphNode",
+    "DataflowError",
+    "DataflowResult",
     "Dependency",
     "DependencyAuditor",
     "DependencyParseError",
@@ -149,12 +163,14 @@ __all__ = [
     "TyposquattingError",
     "VerificationResult",
     "__version__",
+    "analyze_dataflow",
     "audit_manifest",
     "audit_mcp",
     "audit_network_permissions",
     "audit_permission_paths",
     "audit_requirements_file",
     "audit_skill_dir",
+    "build_call_graph",
     "build_cyclonedx_sbom",
     "build_receipt",
     "compute_manifest_digest",

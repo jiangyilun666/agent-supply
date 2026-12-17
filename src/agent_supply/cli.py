@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .ast_audit import PermissionMismatchError, SkillAuditError, audit_skill_dir
+from .dataflow import DataflowError, DataflowResult, analyze_dataflow, build_call_graph
 from .dependencies import DependencyAuditor, build_cyclonedx_sbom, load_requirements
 from .keys import KeyFileError, write_keypair
 from .mcp import audit_mcp
@@ -131,6 +132,32 @@ def build_parser() -> argparse.ArgumentParser:
         help="typosquatting and dependency-confusion audit",
         description="Levenshtein typosquatting detection plus index/pinning policy.",
     )
+    dataflow_parser = subparsers.add_parser(
+        "dataflow",
+        help="static taint/dataflow analysis of a skill directory",
+        description=(
+            "Parse all Python sources under a directory and report static taint flows "
+            "(untrusted input reaching dynamic code, shell, network, file writes or "
+            "unsafe deserialization) plus dynamically constructed sink targets. "
+            "Skill code is never imported or executed."
+        ),
+    )
+    dataflow_parser.add_argument("payload", help="skill directory")
+    dataflow_parser.add_argument(
+        "--call-graph",
+        action="store_true",
+        help="also print the local call graph in text mode",
+    )
+    _add_json(dataflow_parser)
+
+    callgraph = subparsers.add_parser(
+        "callgraph",
+        help="build the local cross-file call graph for a directory",
+        description="Resolve local imports and print a deterministic function call graph.",
+    )
+    callgraph.add_argument("payload", help="skill directory")
+    _add_json(callgraph)
+
     audit_deps.add_argument("requirements", help="requirements.txt")
     unknown = audit_deps.add_mutually_exclusive_group()
     unknown.add_argument(
@@ -320,6 +347,59 @@ def _cmd_audit(args: argparse.Namespace) -> int:
     return report.exit_code
 
 
+def _format_dataflow(result: DataflowResult, path: str, *, show_call_graph: bool = False) -> str:
+    summary = result.summary()
+    graph = result.call_graph
+    lines = [
+        f"Dataflow: {path} ({len(result.files)} source file(s))",
+        (
+            f"Summary: {summary['errors']} error(s), "
+            f"{summary['warnings']} warning(s), {summary['info']} info"
+        ),
+    ]
+    for finding in result.findings:
+        location = f" [{finding.field}]" if finding.field else ""
+        lines.append(f"  [{finding.severity.upper()}] {finding.code}: {finding.message}{location}")
+    lines.append(f"Call graph: {len(graph.nodes)} node(s), {len(graph.edges)} edge(s)")
+    if show_call_graph:
+        for node in graph.nodes:
+            callees = ", ".join(node.callees) if node.callees else "-"
+            lines.append(f"  {node.name} ({node.file}:{node.line}) -> {callees}")
+    lines.append(f"Result: {'PASS' if result.ok else 'FAIL'}")
+    return "\n".join(lines)
+
+
+def _cmd_dataflow(args: argparse.Namespace) -> int:
+    result = analyze_dataflow(args.payload)
+    exit_code = EXIT_OK if result.ok else EXIT_FINDINGS
+    if args.json_output:
+        _print_json(
+            {
+                "command": "dataflow",
+                "payload": args.payload,
+                **result.to_dict(),
+                "exit_code": exit_code,
+            }
+        )
+    else:
+        print(_format_dataflow(result, args.payload, show_call_graph=args.call_graph))
+    return exit_code
+
+
+def _cmd_callgraph(args: argparse.Namespace) -> int:
+    graph = build_call_graph(args.payload)
+    if args.json_output:
+        _print_json({"command": "callgraph", "payload": args.payload, **graph.to_dict()})
+    else:
+        print(
+            f"Call graph: {args.payload} ({len(graph.nodes)} node(s), {len(graph.edges)} edge(s))"
+        )
+        for node in graph.nodes:
+            callees = ", ".join(node.callees) if node.callees else "-"
+            print(f"  {node.name} ({node.file}:{node.line}) -> {callees}")
+    return EXIT_OK
+
+
 def _cmd_sbom(args: argparse.Namespace) -> int:
     requirements = load_requirements(args.requirements)
     sbom = build_cyclonedx_sbom(requirements, source_name=args.requirements)
@@ -381,6 +461,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_verify_receipt(args)
         if command == "audit":
             return _cmd_audit(args)
+        if command == "dataflow":
+            return _cmd_dataflow(args)
+        if command == "callgraph":
+            return _cmd_callgraph(args)
         if command == "sbom":
             return _cmd_sbom(args)
         if command == "audit-deps":
@@ -393,6 +477,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ReceiptError,
         TrustPolicyError,
         SkillAuditError,
+        DataflowError,
         OSError,
     ) as exc:
         return _emit_error(command, json_output, exc, EXIT_ERROR)

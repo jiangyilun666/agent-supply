@@ -8,29 +8,16 @@ from pathlib import Path
 from typing import Any
 
 from .audit import audit_manifest
+from .dataflow import (
+    MAX_FILE_BYTES,
+    MAX_FILES,
+    SKIP_DIRS,
+    DataflowError,
+    analyze_dataflow,
+)
 from .models import AuditFinding, AuditReport, SandboxPolicyHint, SkillManifest
 from .parse import load_manifest
 
-_SKIP_DIRS = frozenset(
-    {
-        ".git",
-        ".hg",
-        ".svn",
-        ".venv",
-        "venv",
-        "env",
-        "node_modules",
-        "__pycache__",
-        ".mypy_cache",
-        ".pytest_cache",
-        ".ruff_cache",
-        "site-packages",
-        "build",
-        "dist",
-    }
-)
-_MAX_FILES = 500
-_MAX_FILE_BYTES = 2 * 1024 * 1024
 _SHELL_IMPORT_ROOTS = frozenset({"subprocess", "pty"})
 _SHELL_MODULES = frozenset({"subprocess", "pty"})
 _NETWORK_IMPORT_ROOTS = frozenset(
@@ -165,7 +152,7 @@ def _iter_source_files(root: Path) -> list[Path]:
     for path in sorted(root.rglob("*.py")):
         if path.is_symlink():
             continue
-        if any(part in _SKIP_DIRS for part in path.relative_to(root).parts):
+        if any(part in SKIP_DIRS for part in path.relative_to(root).parts):
             continue
         if path.is_file():
             files.append(path)
@@ -300,7 +287,7 @@ def _parse_source(path: Path, relative: str) -> ast.AST:
         raw = path.read_bytes()
     except OSError as exc:
         raise SkillAuditError(f"cannot read source {relative}: {exc}") from exc
-    if len(raw) > _MAX_FILE_BYTES:
+    if len(raw) > MAX_FILE_BYTES:
         raise SkillAuditError(f"source file is too large to audit: {relative}")
     try:
         text = raw.decode("utf-8-sig")
@@ -408,14 +395,20 @@ def audit_skill_dir(path: str | Path) -> AuditReport:
         raise SkillAuditError(f"skill directory is missing manifest.json: {root}")
     manifest = load_manifest(manifest_path)
     source_files = _iter_source_files(root)
-    if len(source_files) > _MAX_FILES:
-        raise SkillAuditError(f"too many Python source files (max {_MAX_FILES})")
+    if len(source_files) > MAX_FILES:
+        raise SkillAuditError(f"too many Python source files (max {MAX_FILES})")
     capabilities = _find_capabilities(root, source_files)
+    try:
+        dataflow_result = analyze_dataflow(root)
+    except DataflowError as exc:
+        raise SkillAuditError(str(exc)) from exc
     base_report = audit_manifest(manifest)
     mismatch_findings = _mismatch_findings(manifest, capabilities)
-    findings = [
-        finding for finding in base_report.findings if finding.code != "minimal-permissions"
-    ] + mismatch_findings
+    findings = (
+        [finding for finding in base_report.findings if finding.code != "minimal-permissions"]
+        + mismatch_findings
+        + list(dataflow_result.findings)
+    )
     if not findings:
         findings.append(
             AuditFinding(
