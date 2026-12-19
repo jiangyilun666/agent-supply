@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Security fixes are applied to the current `5.x` line (currently 5.1.x) and released as patch/minor
+Security fixes are applied to the current `1.x` line (V1, 1.0.0) and released as patch/minor
 versions. There is no long-term-support branch.
 
 ## Reporting a vulnerability

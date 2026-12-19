@@ -274,7 +274,7 @@ def load_payload(
     except OSError as exc:
         raise PayloadError(f"cannot read payload {payload_path}: {exc}") from exc
     if payload_path.suffix.lower() in {".yaml", ".yml"}:
-        raise PayloadError(f"{payload_path}: YAML is not supported in V4; use JSON")
+        raise PayloadError(f"{payload_path}: YAML is not supported; use JSON")
     return parse_payload_bytes(
         raw,
         source=str(payload_path),
@@ -289,7 +289,7 @@ def load_manifest(path: str | Path) -> SkillManifest:
     except OSError as exc:
         raise ManifestError(f"cannot read manifest {manifest_path}: {exc}") from exc
     if manifest_path.suffix.lower() in {".yaml", ".yml"}:
-        raise ManifestError(f"{manifest_path}: YAML is not supported in V4; use JSON")
+        raise ManifestError(f"{manifest_path}: YAML is not supported; use JSON")
     return parse_manifest_bytes(raw, source=str(manifest_path))
 
 

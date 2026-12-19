@@ -1,6 +1,6 @@
 # Known Issues
 
-**Current line: 5.1.x.** This is a list of known limits, not a roadmap promise.
+**Current version: 1.0.0 (V1).** This is a list of known limits, not a roadmap promise.
 Items are re-checked against the current source.
 
 ## Static analysis and dataflow

@@ -1,4 +1,4 @@
-"""agent-supply V5: AST policy, static dataflow, advisories, attestations, DID trust, Receipts."""
+"""agent-supply V1: AST policy, static dataflow, advisories, attestations, DID trust, Receipts."""
 
 from __future__ import annotations
 

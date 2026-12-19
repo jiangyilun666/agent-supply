@@ -1,4 +1,6 @@
-# agent-supply V5.1.0
+# agent-supply V1.0.0
+
+**中文说明：[README.zh-CN.md](README.zh-CN.md)**
 
 **MCP/Skill supply-chain AST policy engine with static taint/dataflow analysis, typosquatting detection, offline advisory matching, Ed25519-signable supply attestations, and sandbox policy hints.**
 
@@ -60,10 +62,13 @@
   unless the skill is provided as a directory with `manifest.json` and `.py`
   sources.
 
-V3 audited declarations: it read a manifest and believed it. That threat model
-was wrong. A poisoned skill can declare `shell_execution: false` and still
+## Capabilities
+
+The threat model is simple: a manifest's declarations cannot be trusted. A
+poisoned skill can declare `shell_execution: false` and still
 `import subprocess`; a malicious package can claim to be `requests` while
-shipping as `reqeusts`. V4 moves the enforcement boundary:
+shipping as `reqeusts`. The tool therefore inspects source and dependency
+evidence directly:
 
 ```text
                  ┌──────────────────────────────────────────┐
@@ -73,95 +78,48 @@ shipping as `reqeusts`. V4 moves the enforcement boundary:
                      ┌──────────────▼───────────────┐
                      │ Python AST policy analysis   │
                      │ imports / calls / open modes │
+                     │ + bounded taint/dataflow     │
                      └──────────────┬───────────────┘
-                                    │ mismatch?
+                                    │ mismatch / taint finding?
                      ┌──────────────▼───────────────┐
-                     │ PermissionMismatchError      │  exit 1
+                     │ PermissionMismatchError /    │  exit 1
+                     │ report error findings        │
                      └──────────────────────────────┘
 
  requirements.txt ──▶ Levenshtein typosquat detector ──▶ TyposquattingError
+ requirements.txt ──▶ offline OSV/compact advisory snapshot ──▶ advisory:<id>
  JSON payload ──────▶ Ed25519 signature + publisher DID ──▶ trust policy
                     └▶ local Receipt (Rekor integration external)
+ skill directory ───▶ unsigned or Ed25519-signed Supply Attestation
 ```
 
-## V5.1 additions
-
-- **Signed Supply Attestation** (`attestation.py`): optional top-level
-  `signature: {"alg": "Ed25519", "keyId": "...", "value": "<unpadded base64url>"}`
-  over the domain-separated message
-  `"agent-supply-v1:attestation:" + attestationDigest`. `attestationDigest` is
-  computed over the body excluding **both** `attestationDigest` and `signature`,
-  so signing never changes the digest, supply digest or evidence id.
-  Library: `sign_supply_attestation(attestation, private_key_path)` (returns a
-  signed copy, does not mutate the input) and
-  `verify_supply_attestation(attestation, public_key_path)` (checks digest +
-  signature; reports unsigned attestations clearly).
-- **CLI**: `agent-supply attest <path> ... --signing-key FILE` signs with an
-  existing `keygen` private key file; new
-  `agent-supply verify-attestation <attestation.json> --public-key FILE [--json]`
-  exits `0` valid, `1` invalid/unsigned (says which), `2` malformed
-  file/key. Unsigned `attest` still works.
-- **Vector B** (fixed test-only key, shared with the omni-receipt WebCrypto
-  tests) is pinned in `tests/test_attestation_signing.py`; tamper, wrong-key,
-  unsigned, key-file-error, non-ASCII stdout and CLI round-trip tests added.
-- Version 5.1.0; README link to the end-to-end demo repository
-  [omni-evidence-demo](https://github.com/jiangyilun666/omni-evidence-demo).
-
-## V5.0 additions
-
-- **Static taint/dataflow analysis** (`dataflow.py`, `agent-supply dataflow <dir>`):
-  resolves imports and aliases, builds per-function summaries and a local
-  cross-file call graph, and reports untrusted data reaching dynamic code,
-  shell, outbound network, file writes/deletes or unsafe deserialization. It
-  also warns about dynamically constructed sink targets even when untainted
-  (`__import__`, `importlib.import_module`, `getattr`). Taint errors now fail
-  `audit` on a skill directory.
-- **Cross-file call graph** (`agent-supply callgraph <dir>`): deterministic
-  function/method/module nodes and resolved local call edges.
-- **Offline advisory feed** (`advisories.py`, `audit-deps --advisories FILE`):
-  validates a user-supplied OSV-format or compact JSON snapshot, matches pinned
-  requirement versions against introduced/fixed/last_affected/limit events, and
-  emits `advisory:<id>` errors with feed provenance (source, retrieved_at,
-  SHA-256 digest). No network access; not live threat intelligence.
-- **Unsigned Supply Attestation v1** (`attestation.py`, `agent-supply attest <path>`):
-  deterministic canonical-JSON audit record with file digests, findings,
-  verdict and `attestationDigest`; the digest is what guard events and receipt
-  chains commit to.
-- Version 5.0.0; new finding codes and limits documented below and in
-  `KNOWN_ISSUES.md`.
-
-## V4.2 additions
-
-- `audit-deps --fail-on-unknown` makes unknown packages a CI error (exit `1`),
-  while `--ignore-unknown` remains the explicit opt-out.
-- `sandbox_policy_hint` is now consumed by `agent-sandbox.load_policy_from_hint()`
-  and documented as a cross-component schema in `agent-deal/SPEC.md`.
-- Added `SECURITY.md`, `CHANGELOG.md`, and `KNOWN_ISSUES.md`.
-
-## V4.1 additions
-
-- AI/MCP ecosystem baseline expanded to 568 packages, including `crewai`,
-  `langchain-core`, `llama-index`, and known `mcp-server-*` packages.
-- Affix-squat detection catches `langchain-core-mcp`, `mcp-*`, `*-ai`,
-  `*-sdk`, `*-server`, and similar imitation patterns.
-- Unknown packages now produce an explicit `unknown-package-baseline` warning
-  unless `--ignore-unknown` is passed.
-- `AuditReport.sandbox_policy_hint` emits a least-privilege `agent-sandbox`
-  policy hint from manifest declarations and AST findings.
-- Trust policies support `expires_at`; expired allowlists reject verification.
-- Receipts include `transparency_log_hint` for Rekor/SCITT submission.
-
-## What changed in V4
-
-| V3 | V4 |
-| --- | --- |
-| Manifest-only permission audit | **AST reads every `.py` file in a skill directory** |
-| `shell_execution: false` trusted | Imports/calls in source are compared with declarations |
-| 5-package malicious blacklist | **Levenshtein + affix-squat detection over a 568-package AI/MCP baseline** |
-| Custom Merkle transparency log | **Removed; Receipt + Sigstore Rekor integration point** |
-| Self-asserted signer identity | **Mandatory `publisher_did` + `--trust-policy` allowlist** |
-| YAML subset parser | **JSON only**, eliminating parser differentials |
-| `verify` with any public key | DID and key must both pass the trust policy |
+- **AST policy audit** (`audit_skill_dir`, `agent-supply audit`): parses
+  `manifest.json` and every `.py` file with `ast` (never imports or executes
+  skill code), compares shell/network/file-read/file-write capabilities with
+  declared permissions, and emits a `sandbox_policy_hint`.
+- **Bounded taint/dataflow analysis and call graph** (`dataflow.py`,
+  `agent-supply dataflow` / `callgraph`): interprocedural taint tracking with
+  import-alias resolution, lambda and generator handling, and findings for
+  taint reaching dynamic code, shell, outbound network, file writes/deletes,
+  unsafe deserialization, cross-file flows, and runtime-constructed sink
+  targets.
+- **Typosquatting and dependency-confusion audit** (`audit-deps`): Levenshtein
+  plus affix-squat detection over a curated 568-package AI/MCP baseline,
+  explicit unknown-package warnings, and `--fail-on-unknown` for strict CI.
+- **Offline advisory matching** (`advisories.py`, `audit-deps --advisories`):
+  validates a user-supplied OSV/compact JSON snapshot, matches pinned
+  requirement versions against introduced/fixed/last_affected/limit events,
+  emits `advisory:<id>` errors with feed provenance, and never contacts the
+  network.
+- **Supply Attestation** (`attestation.py`, `attest` / `verify-attestation`):
+  deterministic `attestationVersion 1` audit record, optionally Ed25519-signed
+  over `"agent-supply-v1:attestation:" + attestationDigest` with the reference
+  implementation and pinned-key verification.
+- **Publisher DID trust, Ed25519 reference signing, local Receipts, SBOMs and
+  MCP descriptor policy** (`sign` / `verify` / `verify-receipt` / `sbom` /
+  `audit <server.json>`).
+- **JSON-only manifests**: YAML support was removed, eliminating parser
+  differentials.
 
 ## Install
 

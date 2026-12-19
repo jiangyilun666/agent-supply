@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the V4 end-to-end demos and assert their documented exit codes."""
+"""Run the V1 end-to-end demos and assert their documented exit codes."""
 
 from __future__ import annotations
 
@@ -160,7 +160,7 @@ def main() -> int:
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return 1
-    print("\nAll demo exit codes match the V4.1 contract.")
+    print("\nAll demo exit codes match the V1 contract.")
     return 0
 
 
