@@ -2,6 +2,8 @@
 
 > 英文主文档：[README.md](README.md)
 
+> **在线 Demo（MCP 工具投毒检测）**：[https://aetherj.xin/mcp-audit/](https://aetherj.xin/mcp-audit/) —— 用真实 `agent-supply` 输出展示「声明 vs 实际」、污点/数据流与可验签回执；Demo 仓库：[mcp-tool-poisoning-audit](https://github.com/jiangyilun666/mcp-tool-poisoning-audit)。
+
 ## 一句话定位
 
 `agent-supply` 是一个**零运行时依赖**的 Python 静态供应链检查工具：对 AI Agent 技能目录做 AST 策略审计与有界静态污点/数据流分析，对依赖做仿冒包（typosquatting）与离线漏洞通告匹配，并可生成（可选 Ed25519 签名的）Supply Attestation。

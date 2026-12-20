@@ -1,6 +1,8 @@
-# agent-supply V1.0.0
+﻿# agent-supply V1.0.0
 
 **中文说明：[README.zh-CN.md](README.zh-CN.md)**
+
+> **在线 Demo（MCP 工具投毒检测）**：[https://aetherj.xin/mcp-audit/](https://aetherj.xin/mcp-audit/) —— 用真实 `agent-supply` 输出展示「声明 vs 实际」、污点/数据流与可验签回执；Demo 仓库：[mcp-tool-poisoning-audit](https://github.com/jiangyilun666/mcp-tool-poisoning-audit)。
 
 **MCP/Skill supply-chain AST policy engine with static taint/dataflow analysis, typosquatting detection, offline advisory matching, Ed25519-signable supply attestations, and sandbox policy hints.**
 
