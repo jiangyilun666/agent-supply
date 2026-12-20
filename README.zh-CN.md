@@ -2,7 +2,7 @@
 
 > 英文主文档：[README.md](README.md)
 
-> **在线 Demo（MCP 工具投毒检测）**：[https://aetherj.xin/mcp-audit/](https://aetherj.xin/mcp-audit/) —— 用真实 `agent-supply` 输出展示「声明 vs 实际」、污点/数据流与可验签回执；Demo 仓库：[mcp-tool-poisoning-audit](https://github.com/jiangyilun666/mcp-tool-poisoning-audit)。
+> **在线 Demo（MCP 工具投毒检测）**：[https://aetherj.xin/mcp-tool-poisoning-audit/](https://aetherj.xin/mcp-tool-poisoning-audit/) —— 用真实 `agent-supply` 输出展示「声明 vs 实际」、污点/数据流与可验签回执；Demo 仓库：[mcp-tool-poisoning-audit](https://github.com/jiangyilun666/mcp-tool-poisoning-audit)。
 
 ## 一句话定位
 
