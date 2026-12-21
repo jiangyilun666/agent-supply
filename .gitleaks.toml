@@ -1,0 +1,9 @@
+# gitleaks config — reviewed false positive only.
+# tests/test_identity_trust.py contains example did:key/did:web identifiers; gitleaks
+# generic-api-key flags the DID, not a credential.  Real secrets must never be added.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Example did:key identifiers in tests"
+regexes = ['''z6Mk[1-9A-HJ-NP-Za-km-z]{20,}''', '''did:key:z6Mk[1-9A-HJ-NP-Za-km-z]+''']
