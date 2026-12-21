@@ -1,3 +1,5 @@
+[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/jiangyilun666/agent-supply/badge)](https://scorecard.dev/viewer/?uri=github.com/jiangyilun666/agent-supply)
+
 ﻿# agent-supply V1.0.0
 
 **中文说明：[README.zh-CN.md](README.zh-CN.md)**
