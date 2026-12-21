@@ -17,3 +17,7 @@ venv/
 agent-supply.log*
 transparency.log*
 sbom.json
+
+# security scan output / toolchain
+security/out/
+security/.tools/
