@@ -13,6 +13,8 @@ reproduction, and whether the issue affects the AST/dataflow audit, signature/
 Receipt path, dependency/advisory audit, MCP descriptor audit, or attestation
 builder.
 
+If GitHub's private reporting button is unavailable, email **3688079239@qq.com** instead.
+
 ## What this project is
 
 `agent-supply` is a static supply-chain policy tool for AI Agent skills and MCP
