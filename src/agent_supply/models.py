@@ -27,14 +27,20 @@ class SkillPermissions:
     file_write: list[str]
     network_access: bool
     shell_execution: bool
+    # Added in 1.0.1. Optional on the wire (default false) so existing manifests
+    # keep their canonical digest; serialized only when declared true.
+    env_read: bool = False
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "file_read": list(self.file_read),
             "file_write": list(self.file_write),
             "network_access": self.network_access,
             "shell_execution": self.shell_execution,
         }
+        if self.env_read:
+            data["env_read"] = True
+        return data
 
 
 @dataclass(frozen=True)

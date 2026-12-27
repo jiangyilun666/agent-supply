@@ -45,6 +45,7 @@ def build_manifest(
     file_write: list[str] | None = None,
     network_access: bool = False,
     shell_execution: bool = False,
+    env_read: bool = False,
 ) -> dict:
     data = copy.deepcopy(manifest_dict)
     data["permissions"] = {
@@ -52,6 +53,7 @@ def build_manifest(
         "file_write": [] if file_write is None else file_write,
         "network_access": network_access,
         "shell_execution": shell_execution,
+        "env_read": env_read,
     }
     data["dependencies"] = []
     return data
@@ -240,3 +242,31 @@ def test_shutil_and_os_operations(tmp_path: Path, manifest_dict) -> None:
     codes = {finding.code for finding in excinfo.value.mismatches}
     assert "ast-file-read" in codes
     assert "ast-file-write" in codes
+
+
+def test_env_read_undeclared_is_rejected(tmp_path: Path, manifest_dict: dict) -> None:
+    """v1.0.1: os.environ/os.getenv without env_read=true is an AST mismatch (the old env-read gap)."""
+    root = build_skill(
+        tmp_path,
+        build_manifest(manifest_dict),
+        {
+            "handler.py": "import os\n\ndef run():\n    return os.environ.get('SECRET_TOKEN', '')\n",
+        },
+    )
+    with pytest.raises(PermissionMismatchError) as excinfo:
+        audit_skill_dir(root)
+    assert any(f.code == "ast-env-read" for f in excinfo.value.mismatches)
+
+
+def test_env_read_declared_allows_access(tmp_path: Path, manifest_dict: dict) -> None:
+    root = build_skill(
+        tmp_path,
+        build_manifest(manifest_dict, env_read=True),
+        {
+            "handler.py": "import os\n\ndef run():\n    return os.getenv('SECRET_TOKEN', '')\n",
+        },
+    )
+    report = audit_skill_dir(root)
+    assert report.ok
+    assert report.findings[0].code == "ast-audit-clean"
+    assert report.sandbox_policy_hint is not None
