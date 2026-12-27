@@ -1,6 +1,6 @@
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/jiangyilun666/agent-supply/badge)](https://scorecard.dev/viewer/?uri=github.com/jiangyilun666/agent-supply)
 
-﻿# agent-supply V1.0.0
+﻿# agent-supply V1.0.1
 
 **中文说明：[README.zh-CN.md](README.zh-CN.md)**
 
@@ -268,6 +268,12 @@ If source uses a capability the manifest denies, the audit raises
 [ERROR] ast-shell-execution: source uses shell execution but manifest
         declares shell_execution=false: import subprocess in tool.py:5
 ```
+
+Skill manifests may also declare `env_read` (optional, default `false`): source
+access to `os.environ` / `os.getenv` / `os.environ.get` without
+`env_read: true` is reported as **ERROR `ast-env-read`** (v1.0.1 closes the
+previous env-read blind spot). Manifests that omit `env_read` keep their
+canonical digest; `env_read: true` is serialized only when declared.
 
 If `shell_execution` is declared `true`, the source is consistent but the
 permission itself remains an error under the declaration audit. An audit only
@@ -856,3 +862,9 @@ pack, which are coordinated across repositories rather than bundled here.
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## v1.0.1 — env-read capability (2026-12-27)
+
+- Optional skill permission `env_read` (default `false`, omitted from canonical serialization when false); parse accepts it.
+- AST audit detects `os.environ` / `os.environb` attribute access, `os.getenv`/`os.getenvb`, and `os.environ.get`/`setdefault`; undeclared access → **`ast-env-read` ERROR**; declared `env_read: true` → allowed and listed in `sandbox_policy_hint.denied_capabilities` only if denied.
+- Closes the public benchmark `gap-env-read` (agent-supply 1.0.1): benchmark now detects it; still static analysis, not a runtime guarantee; other evasions remain static-analysis-dependent.

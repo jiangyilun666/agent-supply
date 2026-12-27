@@ -201,6 +201,9 @@ def _open_mode(call: ast.Call, position: int) -> str:
     return "read"
 
 
+_ENV_READ_CALLS = frozenset({"os.getenv", "os.getenvb", "os.environ.get", "os.environb.get", "os.environ.setdefault", "os.environb.setdefault"})
+
+
 class _Analyzer(ast.NodeVisitor):
     def __init__(self, relative_file: str) -> None:
         self.relative_file = relative_file
@@ -279,6 +282,13 @@ class _Analyzer(ast.NodeVisitor):
                     self.add("file_read", node.lineno, method)
                 if mode in {"write", "both"}:
                     self.add("file_write", node.lineno, method)
+            full = _resolve_name(node, self.aliases)
+            if full in {"os.environ", "os.environb"}:
+                self.add("env_read", node.lineno, full)
+            if full in _ENV_READ_CALLS:
+                self.add("env_read", node.lineno, full)
+        if name in _ENV_READ_CALLS:
+            self.add("env_read", node.lineno, name)
         self.generic_visit(node)
 
 
@@ -317,6 +327,7 @@ def _capability_allowed(manifest: SkillManifest, capability_name: str) -> bool:
         "network": manifest.permissions.network_access,
         "file_write": bool(manifest.permissions.file_write),
         "file_read": bool(manifest.permissions.file_read),
+        "env_read": bool(getattr(manifest.permissions, "env_read", False)),
     }[capability_name]
 
 
@@ -363,6 +374,11 @@ def _mismatch_findings(
             bool(manifest.permissions.file_read),
             "file-read",
             "source reads files but manifest declares no file_read paths",
+        ),
+        "env_read": (
+            bool(getattr(manifest.permissions, "env_read", False)),
+            "env-read",
+            "source reads environment variables but manifest declares env_read=false",
         ),
     }
     for capability_name, capability in capabilities.items():
