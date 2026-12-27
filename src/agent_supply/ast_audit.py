@@ -201,7 +201,16 @@ def _open_mode(call: ast.Call, position: int) -> str:
     return "read"
 
 
-_ENV_READ_CALLS = frozenset({"os.getenv", "os.getenvb", "os.environ.get", "os.environb.get", "os.environ.setdefault", "os.environb.setdefault"})
+_ENV_READ_CALLS = frozenset(
+    {
+        "os.getenv",
+        "os.getenvb",
+        "os.environ.get",
+        "os.environb.get",
+        "os.environ.setdefault",
+        "os.environb.setdefault",
+    }
+)
 
 
 class _Analyzer(ast.NodeVisitor):

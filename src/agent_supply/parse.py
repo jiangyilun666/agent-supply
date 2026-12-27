@@ -28,7 +28,9 @@ _TOP_LEVEL_FIELDS = frozenset(
         "digest",
     }
 )
-_PERMISSION_FIELDS = frozenset({"file_read", "file_write", "network_access", "shell_execution", "env_read"})
+_PERMISSION_FIELDS = frozenset(
+    {"file_read", "file_write", "network_access", "shell_execution", "env_read"}
+)
 _MAX_ITEMS = 256
 _MAX_PATH_LENGTH = 1024
 _MAX_DEPENDENCY_LENGTH = 512
@@ -109,9 +111,7 @@ def parse_manifest(data: Any, *, source: str = "<memory>") -> SkillManifest:
     shell_execution = _bool_field(
         permissions_data["shell_execution"], "permissions.shell_execution", source
     )
-    env_read = _bool_field(
-        permissions_data.get("env_read", False), "permissions.env_read", source
-    )
+    env_read = _bool_field(permissions_data.get("env_read", False), "permissions.env_read", source)
 
     dependencies = _string_list(
         data["dependencies"],

@@ -246,18 +246,26 @@ def test_shutil_and_os_operations(tmp_path: Path, manifest_dict) -> None:
 
 def test_env_read_undeclared_is_rejected(tmp_path: Path, manifest_dict: dict) -> None:
     """v1.0.1: os.environ/os.getenv without env_read=true is an AST mismatch (the old env-read gap)."""
-    root = build_skill(tmp_path, build_manifest(manifest_dict), {
-        "handler.py": "import os\n\ndef run():\n    return os.environ.get('SECRET_TOKEN', '')\n",
-    })
+    root = build_skill(
+        tmp_path,
+        build_manifest(manifest_dict),
+        {
+            "handler.py": "import os\n\ndef run():\n    return os.environ.get('SECRET_TOKEN', '')\n",
+        },
+    )
     with pytest.raises(PermissionMismatchError) as excinfo:
         audit_skill_dir(root)
     assert any(f.code == "ast-env-read" for f in excinfo.value.mismatches)
 
 
 def test_env_read_declared_allows_access(tmp_path: Path, manifest_dict: dict) -> None:
-    root = build_skill(tmp_path, build_manifest(manifest_dict, env_read=True), {
-        "handler.py": "import os\n\ndef run():\n    return os.getenv('SECRET_TOKEN', '')\n",
-    })
+    root = build_skill(
+        tmp_path,
+        build_manifest(manifest_dict, env_read=True),
+        {
+            "handler.py": "import os\n\ndef run():\n    return os.getenv('SECRET_TOKEN', '')\n",
+        },
+    )
     report = audit_skill_dir(root)
     assert report.ok
     assert report.findings[0].code == "ast-audit-clean"
